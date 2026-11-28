@@ -98,12 +98,10 @@ fun HomeScreen(
     onGeneratePassword: () -> Unit,
     onToggleAutoRequest: (Boolean) -> Unit,
     onToggleCheckNumber: (Boolean) -> Unit,
-    onToggleHideWebViews: (Boolean) -> Unit,
     onCreateAccountClick: () -> Unit,
     onRefreshBalance: () -> Unit,
     onOpenRanges: () -> Unit,
     onOpenApiSettings: () -> Unit,
-    onOpenWebTab: (Int) -> Unit,
     onClearCreatedAccounts: () -> Unit,
     onRetryOtp: (String) -> Unit,
     onSaveAccount: (CreatedAccountRecord) -> Unit,
@@ -594,54 +592,6 @@ fun HomeScreen(
                         )
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val isHidden = !uiState.showWebViews
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isHidden) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                    contentDescription = null,
-                                    tint = if (isHidden) {
-                                        MaterialTheme.colorScheme.secondary
-                                    } else {
-                                        MaterialTheme.colorScheme.primary
-                                    },
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = if (isHidden) "Hide WebView: ON" else "Hide WebView: OFF",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            Text(
-                                text = if (isHidden) {
-                                    "WebViews hidden — running silently in background"
-                                } else {
-                                    "WebViews visible inside View tab"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = isHidden,
-                            onCheckedChange = onToggleHideWebViews,
-                            modifier = Modifier.testTag("hide_webview_switch")
-                        )
-                    }
-
                     AnimatedVisibility(visible = uiState.setupErrorMessage != null) {
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f),
@@ -701,12 +651,11 @@ fun HomeScreen(
             }
         }
 
-            // 3. Serial Processing / Failed list BELOW Create Account (no timer, no extra text)
+            // 3. Serial Processing / Failed list BELOW Create Account
             if (serialActiveAndFailedTabs.isNotEmpty()) {
                 item {
                     SerialProcessingSection(
                         serialTabs = serialActiveAndFailedTabs,
-                        onOpenWebTab = onOpenWebTab,
                         onCloseTab = onCloseTab
                     )
                 }
@@ -770,7 +719,6 @@ private fun CreatedAccountsSection(
 @Composable
 private fun SerialProcessingSection(
     serialTabs: List<WebTabSession>,
-    onOpenWebTab: (Int) -> Unit,
     onCloseTab: (Int) -> Unit
 ) {
     Column(
@@ -785,8 +733,6 @@ private fun SerialProcessingSection(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { onOpenWebTab(tab.tabId) }
                         .testTag("failed_account_card_${tab.tabId}"),
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)),
@@ -819,7 +765,9 @@ private fun SerialProcessingSection(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = tab.failureReason?.takeIf { it.isNotBlank() } ?: "Something went wrong",
+                                text = tab.failureReason?.takeIf { it.isNotBlank() }
+                                    ?: tab.errorMessage?.takeIf { it.isNotBlank() }
+                                    ?: "Sorry, something went wrong",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 maxLines = 4,
@@ -839,11 +787,11 @@ private fun SerialProcessingSection(
                     }
                 }
             } else {
+                val liveDetail = tab.errorMessage?.takeIf { it.isNotBlank() }
+                    ?: tab.statusMessage?.takeIf { it.isNotBlank() }
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { onOpenWebTab(tab.tabId) }
                         .testTag("processing_account_card_${tab.tabId}"),
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)),
@@ -861,7 +809,10 @@ private fun SerialProcessingSection(
                             strokeWidth = 2.dp,
                             color = MaterialTheme.colorScheme.primary
                         )
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
                             Text(
                                 text = "$serialNum. Processing...",
                                 fontFamily = JetBrainsMonoFontFamily,
@@ -871,13 +822,20 @@ private fun SerialProcessingSection(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (!liveDetail.isNullOrBlank()) {
+                                Text(
+                                    text = liveDetail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (tab.errorMessage != null) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                        Icon(
-                            imageVector = Icons.Filled.Visibility,
-                            contentDescription = "Open WebView",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
                         IconButton(
                             onClick = { onCloseTab(tab.tabId) },
                             modifier = Modifier.size(28.dp)

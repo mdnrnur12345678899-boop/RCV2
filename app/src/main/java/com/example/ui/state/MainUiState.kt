@@ -97,7 +97,7 @@ data class MainUiState(
     val activeTabId: Int? = null,
     val createdAccounts: List<CreatedAccountRecord> = emptyList(),
     val savedHistory: List<CreatedAccountRecord> = emptyList(),
-    val showWebViews: Boolean = true,
+    val showWebViews: Boolean = false,
     // Live UID Check WebView Dialog (dongvanfb.net/check_live_uid/)
     val liveCheckDialogOpen: Boolean = false,
     val liveCheckTargetUids: List<String> = emptyList(),

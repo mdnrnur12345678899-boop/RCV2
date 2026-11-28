@@ -9,6 +9,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,8 +43,6 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -70,7 +69,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -121,7 +119,6 @@ fun WebWorkspaceScreen(
     onStopOtp: (Int) -> Unit,
     onFillPassword: (Int) -> Unit,
     onFillPhone: (Int) -> Unit,
-    onToggleShowWebViews: () -> Unit,
     onNavigateBackToHome: () -> Unit,
     onCopyMessage: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -336,32 +333,13 @@ fun WebWorkspaceScreen(
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            val barText = if (uiState.showWebViews) {
-                                activeTab.url.removePrefix("https://").removePrefix("http://").ifBlank { activeTab.pageTitle }
-                            } else {
-                                "Hidden Active Session"
-                            }
                             Text(
-                                text = barText,
+                                text = "Hidden Active Session",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontFamily = JetBrainsMonoFontFamily,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                            )
-                        }
-
-                        IconButton(
-                            onClick = onToggleShowWebViews,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .testTag("toggle_hide_webview_button")
-                        ) {
-                            Icon(
-                                imageVector = if (uiState.showWebViews) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                contentDescription = if (uiState.showWebViews) "Hide WebView" else "Show WebView",
-                                tint = if (uiState.showWebViews) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
                             )
                         }
 
@@ -691,123 +669,83 @@ fun WebWorkspaceScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.background)
+                    .background(Color.Black)
             ) {
-                if (uiState.showWebViews) {
-                    androidx.compose.runtime.key(activeTab.tabId) {
-                        val targetId = activeTab.tabId
-                        val targetSlot = activeTab.browserSlot
-                        AndroidView(
-                            modifier = Modifier.fillMaxSize(),
-                            factory = { ctx ->
-                                FrameLayout(ctx).apply {
-                                    setBackgroundColor(android.graphics.Color.WHITE)
-                                    layoutParams = ViewGroup.LayoutParams(
+                androidx.compose.runtime.key(activeTab.tabId) {
+                    val targetId = activeTab.tabId
+                    val targetSlot = activeTab.browserSlot
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            FrameLayout(ctx).apply {
+                                setBackgroundColor(android.graphics.Color.BLACK)
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                            }
+                        },
+                        update = { container ->
+                            val webView = webViewPool.getOrPut(targetId) {
+                                createConfiguredWebView(
+                                    context = context,
+                                    tabId = targetId,
+                                    initialUrl = activeTab.url,
+                                    browserSlot = targetSlot,
+                                    getAllocatedPhone = {
+                                        getLiveTabSession(targetId)?.allocatedNumber?.let {
+                                            it.fullNumber.ifBlank { "+${it.noPlusNumber}" }
+                                        }
+                                    },
+                                    getPassword = getLivePassword,
+                                    isIdentifyStage = { getLiveTabSession(targetId)?.isIdentifyStage == true },
+                                    isIdentifySearchSubmitted = { getLiveTabSession(targetId)?.isIdentifySearchSubmitted == true },
+                                    onAccountCreated = onAccountCreated,
+                                    onAccountFailed = onAccountFailed,
+                                    onInvalidNumber = onInvalidNumber,
+                                    onStepStatus = onStepStatus,
+                                    onIdentifySearchSubmitted = onIdentifySearchSubmitted,
+                                    onIdentifyFreshNumber = onIdentifyFreshNumber,
+                                    onIdentifyAccountFound = onIdentifyAccountFound,
+                                    onUpdateState = onUpdateTabWebState
+                                )
+                            }
+                            val hasWeb = container.childCount >= 1 && container.getChildAt(0) === webView
+                            val hasCover = container.childCount == 2 && container.getChildAt(1).tag == "black_cover"
+                            if (!hasWeb || !hasCover) {
+                                (webView.parent as? ViewGroup)?.removeView(webView)
+                                container.removeAllViews()
+                                container.addView(
+                                    webView,
+                                    FrameLayout.LayoutParams(
                                         ViewGroup.LayoutParams.MATCH_PARENT,
                                         ViewGroup.LayoutParams.MATCH_PARENT
                                     )
-                                }
-                            },
-                            update = { container ->
-                                val webView = webViewPool.getOrPut(targetId) {
-                                    createConfiguredWebView(
-                                        context = context,
-                                        tabId = targetId,
-                                        initialUrl = activeTab.url,
-                                        browserSlot = targetSlot,
-                                        getAllocatedPhone = {
-                                            getLiveTabSession(targetId)?.allocatedNumber?.let {
-                                                it.fullNumber.ifBlank { "+${it.noPlusNumber}" }
-                                            }
-                                        },
-                                        getPassword = getLivePassword,
-                                        isIdentifyStage = { getLiveTabSession(targetId)?.isIdentifyStage == true },
-                                        isIdentifySearchSubmitted = { getLiveTabSession(targetId)?.isIdentifySearchSubmitted == true },
-                                        onAccountCreated = onAccountCreated,
-                                        onAccountFailed = onAccountFailed,
-                                        onInvalidNumber = onInvalidNumber,
-                                        onStepStatus = onStepStatus,
-                                        onIdentifySearchSubmitted = onIdentifySearchSubmitted,
-                                        onIdentifyFreshNumber = onIdentifyFreshNumber,
-                                        onIdentifyAccountFound = onIdentifyAccountFound,
-                                        onUpdateState = onUpdateTabWebState
-                                    )
-                                }
-                                if (container.childCount != 1 || container.getChildAt(0) !== webView) {
-                                    (webView.parent as? ViewGroup)?.removeView(webView)
-                                    container.removeAllViews()
-                                    container.addView(
-                                        webView,
-                                        FrameLayout.LayoutParams(
-                                            ViewGroup.LayoutParams.MATCH_PARENT,
-                                            ViewGroup.LayoutParams.MATCH_PARENT
-                                        )
-                                    )
-                                }
-                            }
-                        )
-                    }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color(0xFF0A0F1C)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                            shape = RoundedCornerShape(20.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.padding(24.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    shape = CircleShape,
-                                    modifier = Modifier.size(52.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Filled.VisibilityOff,
-                                            contentDescription = "WebView hidden",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(26.dp)
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = "WebView Hidden (${activeTab.label})",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center
                                 )
-                                Text(
-                                    text = "Hide system active — pages continue running silently in the background.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
-                                Button(
-                                    onClick = onToggleShowWebViews,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.testTag("show_webview_overlay_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Visibility,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
+                                container.addView(
+                                    android.view.View(context).apply {
+                                        tag = "black_cover"
+                                        setBackgroundColor(android.graphics.Color.BLACK)
+                                    },
+                                    FrameLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
                                     )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Show WebView", fontWeight = FontWeight.Bold)
-                                }
+                                )
                             }
                         }
-                    }
+                    )
                 }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                )
             }
         }
     }

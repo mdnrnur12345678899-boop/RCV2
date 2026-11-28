@@ -331,105 +331,28 @@ fun createConfiguredWebView(
             "RchubBridge"
         )
 
-        webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                if (!isIdentifyStage()) {
-                    val (fullCookie, cUser) = extractFacebookCookies(tabCookieManager)
-                    if (!cUser.isNullOrBlank()) {
-                        onAccountCreated(tabId, cUser, fullCookie)
-                    }
-                }
-                onUpdateState(
-                    tabId,
-                    view?.url,
-                    view?.title,
-                    newProgress,
-                    newProgress < 100,
-                    view?.canGoBack(),
-                    view?.canGoForward()
-                )
-            }
+        fun injectRunner(view: WebView?, url: String?) {
+            if (view == null || url == null) return
+            if (!(url.contains("facebook.com") || url.contains("reg"))) return
 
-            override fun onReceivedTitle(view: WebView?, title: String?) {
-                onUpdateState(tabId, view?.url, title, null, null, view?.canGoBack(), view?.canGoForward())
-            }
-        }
+            val fName = randomFirstNames.random(Random(System.currentTimeMillis() + tabId))
+            val lName = randomLastNames.random(Random(System.currentTimeMillis() + tabId * 3))
+            val escapedF = JSONObject.quote(fName)
+            val escapedL = JSONObject.quote(lName)
 
-        webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                val url = request?.url?.toString().orEmpty()
-                return !(url.startsWith("https://") || url.startsWith("http://"))
-            }
+            val randomYear = Random(System.currentTimeMillis() + tabId * 7).nextInt(1993, 2004) // 18+ age guaranteed
+            val randomMonth = Random(System.currentTimeMillis() + tabId * 11).nextInt(1, 13)
+            val randomDay = Random(System.currentTimeMillis() + tabId * 13).nextInt(1, 29)
+            val randomAge = 2026 - randomYear
 
-            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                if (!isIdentifyStage()) {
-                    val (fullCookie, cUser) = extractFacebookCookies(tabCookieManager)
-                    if (!cUser.isNullOrBlank()) {
-                        onAccountCreated(tabId, cUser, fullCookie)
-                    }
-                }
-                onUpdateState(tabId, url, view?.title, 10, true, view?.canGoBack(), view?.canGoForward())
-            }
+            val currentPhone = getAllocatedPhone()
+            val currentPass = getPassword()
+            val isIdentifyFlag = isIdentifyStage()
+            val isIdentifySubmittedFlag = isIdentifySearchSubmitted()
+            val escapedPhone = if (!currentPhone.isNullOrBlank()) JSONObject.quote(currentPhone) else "null"
+            val escapedPass = if (!currentPass.isNullOrBlank()) JSONObject.quote(currentPass) else "null"
 
-            override fun onReceivedError(
-                view: WebView?,
-                request: WebResourceRequest?,
-                error: WebResourceError?
-            ) {
-                if (request?.isForMainFrame == true) {
-                    val (_, cUser) = extractFacebookCookies(tabCookieManager)
-                    if (isIdentifyStage() || cUser.isNullOrBlank()) {
-                        val desc = error?.description?.toString()?.takeIf { it.isNotBlank() } ?: "Page load error"
-                        onAccountFailed(tabId, desc)
-                    }
-                }
-            }
-
-            override fun onReceivedHttpError(
-                view: WebView?,
-                request: WebResourceRequest?,
-                errorResponse: WebResourceResponse?
-            ) {
-                if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 400) {
-                    val (_, cUser) = extractFacebookCookies(tabCookieManager)
-                    if (isIdentifyStage() || cUser.isNullOrBlank()) {
-                        onAccountFailed(tabId, "HTTP ${errorResponse?.statusCode}")
-                    }
-                }
-            }
-
-            override fun onPageFinished(view: WebView?, url: String?) {
-                tabCookieManager.flush()
-                if (!isIdentifyStage()) {
-                    val (fullCookie, cUser) = extractFacebookCookies(tabCookieManager)
-                    if (!cUser.isNullOrBlank()) {
-                        onAccountCreated(tabId, cUser, fullCookie)
-                    } else if (url != null && (url.contains("account_disabled", ignoreCase = true) || url.contains("/checkpoint/disabled", ignoreCase = true))) {
-                        onAccountFailed(tabId, "Account disabled")
-                    }
-                }
-                onUpdateState(tabId, url, view?.title, 100, false, view?.canGoBack(), view?.canGoForward())
-
-                // Continuous multi-step auto-fill and auto-click runner for Identify + Registration wizard
-                if (url != null && (url.contains("facebook.com") || url.contains("reg"))) {
-                    val fName = randomFirstNames.random(Random(System.currentTimeMillis() + tabId))
-                    val lName = randomLastNames.random(Random(System.currentTimeMillis() + tabId * 3))
-                    val escapedF = JSONObject.quote(fName)
-                    val escapedL = JSONObject.quote(lName)
-
-                    val randomYear = Random(System.currentTimeMillis() + tabId * 7).nextInt(1993, 2004) // 18+ age guaranteed
-                    val randomMonth = Random(System.currentTimeMillis() + tabId * 11).nextInt(1, 13)
-                    val randomDay = Random(System.currentTimeMillis() + tabId * 13).nextInt(1, 29)
-                    val randomAge = 2026 - randomYear
-
-                    val currentPhone = getAllocatedPhone()
-                    val currentPass = getPassword()
-                    val isIdentifyFlag = isIdentifyStage()
-                    val isIdentifySubmittedFlag = isIdentifySearchSubmitted()
-                    val escapedPhone = if (!currentPhone.isNullOrBlank()) JSONObject.quote(currentPhone) else "null"
-                    val escapedPass = if (!currentPass.isNullOrBlank()) JSONObject.quote(currentPass) else "null"
-
-                    val js = """
+            val js = """
                         (function() {
                             var passedPhone = $escapedPhone;
                             var passedPass = $escapedPass;
@@ -440,6 +363,9 @@ fun createConfiguredWebView(
                             window._rchubIsIdentifyMode = isIdentifyMode;
                             window._rchubIdentifySearchSubmitted = window._rchubIdentifySearchSubmitted || isIdentifySubmitted;
 
+                            if (typeof window._rchubInspectNow === 'function') {
+                                window._rchubInspectNow();
+                            }
                             if (window._rchubAutoRunning) return;
                             window._rchubAutoRunning = true;
 
@@ -451,6 +377,39 @@ fun createConfiguredWebView(
                             var bAge = '$randomAge';
 
                             var lastActionTime = 0;
+
+                            function getReadableText(doc) {
+                                if (!doc) return '';
+                                var out = '';
+                                try {
+                                    if (doc.body) {
+                                        var it = doc.body.innerText || '';
+                                        var tc = doc.body.textContent || '';
+                                        out = it.trim().length >= 4 ? it : tc;
+                                    } else if (doc.documentElement) {
+                                        out = doc.documentElement.textContent || '';
+                                    }
+                                    var frames = doc.querySelectorAll('iframe');
+                                    for (var fi = 0; fi < frames.length; fi++) {
+                                        try {
+                                            var fd = frames[fi].contentDocument || (frames[fi].contentWindow && frames[fi].contentWindow.document);
+                                            if (fd && fd.body) {
+                                                var ft = (fd.body.innerText || fd.body.textContent || '').trim();
+                                                if (ft) out += '\n' + ft;
+                                            }
+                                        } catch (fe) {}
+                                    }
+                                } catch (e) {}
+                                return out || '';
+                            }
+
+                            function hasVisibleFormInput() {
+                                var list = document.querySelectorAll('input, select');
+                                for (var i = 0; i < list.length; i++) {
+                                    if (isVisible(list[i])) return true;
+                                }
+                                return false;
+                            }
 
                             function isVisible(el) {
                                 return !!(el && (el.offsetParent !== null || el.getClientRects().length > 0));
@@ -1354,6 +1313,56 @@ fun createConfiguredWebView(
                                         if (tickCount % 2 === 0 && window.RchubBridge) {
                                             window.RchubBridge.checkCookies();
                                         }
+
+                                        // Fatal full-page error screens (e.g. "Sorry, something went wrong. Try Again") with no active form inputs
+                                        if (!hasVisibleFormInput()) {
+                                            var quickRaw = getReadableText(document);
+                                            var quickLower = quickRaw.replace(/[\u2018\u2019\u02BC]/g, "'").replace(/\s+/g, ' ').toLowerCase();
+                                            var quickTitle = (document.title || '').replace(/\s+/g, ' ').trim();
+                                            var quickTitleLower = quickTitle.toLowerCase();
+                                            if (
+                                                quickTitleLower === 'error' ||
+                                                quickTitleLower.indexOf('something went wrong') !== -1 ||
+                                                quickTitleLower.indexOf('account disabled') !== -1 ||
+                                                quickTitleLower.indexOf('suspended') !== -1 ||
+                                                quickTitleLower.indexOf('temporarily unavailable') !== -1
+                                            ) {
+                                                failNow(quickTitle);
+                                                return;
+                                            }
+                                            var instantFatalPats = [
+                                                'sorry, something went wrong',
+                                                'sorry something went wrong',
+                                                'something went wrong',
+                                                'there was a problem',
+                                                'we ran into a problem',
+                                                'your account has been disabled',
+                                                'account has been disabled',
+                                                'account disabled',
+                                                'your account has been suspended',
+                                                'account has been suspended',
+                                                'temporarily blocked',
+                                                'temporarily restricted',
+                                                'temporarily unavailable',
+                                                'rate limit',
+                                                'account limit',
+                                                'daily limit',
+                                                'limit reached',
+                                                'limit exceeded',
+                                                "couldn't create",
+                                                'could not create',
+                                                'unable to create',
+                                                'error creating',
+                                                'কিছু ভুল হয়েছে',
+                                                'কিছু একটা সমস্যা হয়েছে'
+                                            ];
+                                            for (var ifp = 0; ifp < instantFatalPats.length; ifp++) {
+                                                if (quickLower.indexOf(instantFatalPats[ifp]) !== -1) {
+                                                    failNow(extractMatchedLine(quickRaw, instantFatalPats[ifp]));
+                                                    return;
+                                                }
+                                            }
+                                        }
                                     }
 
                                     // Skip stale error text briefly while replacing input and clicking Next
@@ -1362,7 +1371,7 @@ fun createConfiguredWebView(
                                     }
 
                                     if (inIdentifyStage) {
-                                        var idRawBody = (document.body && document.body.innerText) ? document.body.innerText : '';
+                                        var idRawBody = getReadableText(document);
                                         var idBody = idRawBody.replace(/[\u2018\u2019\u02BC]/g, "'").replace(/\s+/g, ' ').toLowerCase();
 
                                         // Identify stage fatal blocks / limits
@@ -1639,7 +1648,7 @@ fun createConfiguredWebView(
                                         return;
                                     }
 
-                                    var rawBody = (document.body && document.body.innerText) ? document.body.innerText : '';
+                                    var rawBody = getReadableText(document);
                                     var bodyText = rawBody.replace(/[\u2018\u2019\u02BC]/g, "'").replace(/\s+/g, ' ').toLowerCase();
                                     if (bodyText) {
                                         var dobBodyPat = findBirthdayBodyErrorPattern(bodyText, birthdayVisible);
@@ -1682,21 +1691,125 @@ fun createConfiguredWebView(
                                 } catch (e) {}
                             }
 
-                            // Run once immediately and then periodically to catch SPA transitions, cookies, and errors
-                            inspectOutcome();
-                            if (!window._rchubResultLocked) {
-                                runAutoSteps();
-                            }
-                            setInterval(function() {
+                            window._rchubInspectNow = function() {
                                 inspectOutcome();
                                 if (!window._rchubResultLocked) {
                                     runAutoSteps();
                                 }
+                            };
+
+                            // Run once immediately and then periodically to catch SPA transitions, cookies, and errors
+                            window._rchubInspectNow();
+                            setInterval(function() {
+                                if (window._rchubInspectNow) window._rchubInspectNow();
                             }, 800);
                         })();
                     """.trimIndent()
-                    view?.evaluateJavascript(js, null)
+            view.evaluateJavascript(js, null)
+        }
+
+        webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                if (!isIdentifyStage()) {
+                    val (fullCookie, cUser) = extractFacebookCookies(tabCookieManager)
+                    if (!cUser.isNullOrBlank()) {
+                        onAccountCreated(tabId, cUser, fullCookie)
+                    }
                 }
+                if (newProgress >= 65) {
+                    injectRunner(view, view?.url)
+                }
+                onUpdateState(
+                    tabId,
+                    view?.url,
+                    view?.title,
+                    newProgress,
+                    newProgress < 100,
+                    view?.canGoBack(),
+                    view?.canGoForward()
+                )
+            }
+
+            override fun onReceivedTitle(view: WebView?, title: String?) {
+                val cleanTitle = title?.trim().orEmpty()
+                val lowerTitle = cleanTitle.lowercase()
+                if (!isIdentifyStage() && (
+                        lowerTitle == "error" ||
+                            lowerTitle.contains("something went wrong") ||
+                            lowerTitle.contains("account disabled") ||
+                            lowerTitle.contains("suspended") ||
+                            lowerTitle.contains("temporarily unavailable")
+                        )
+                ) {
+                    onAccountFailed(tabId, cleanTitle)
+                }
+                onUpdateState(tabId, view?.url, title, null, null, view?.canGoBack(), view?.canGoForward())
+            }
+        }
+
+        webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val url = request?.url?.toString().orEmpty()
+                return !(url.startsWith("https://") || url.startsWith("http://"))
+            }
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                if (!isIdentifyStage()) {
+                    val (fullCookie, cUser) = extractFacebookCookies(tabCookieManager)
+                    if (!cUser.isNullOrBlank()) {
+                        onAccountCreated(tabId, cUser, fullCookie)
+                    }
+                }
+                onUpdateState(tabId, url, view?.title, 10, true, view?.canGoBack(), view?.canGoForward())
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                if (request?.isForMainFrame == true) {
+                    val (_, cUser) = extractFacebookCookies(tabCookieManager)
+                    if (isIdentifyStage() || cUser.isNullOrBlank()) {
+                        val desc = error?.description?.toString()?.takeIf { it.isNotBlank() } ?: "Page load error"
+                        onAccountFailed(tabId, desc)
+                    }
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 400) {
+                    val (_, cUser) = extractFacebookCookies(tabCookieManager)
+                    if (isIdentifyStage() || cUser.isNullOrBlank()) {
+                        onAccountFailed(tabId, "HTTP ${errorResponse?.statusCode}")
+                    }
+                }
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                tabCookieManager.flush()
+                if (!isIdentifyStage()) {
+                    val (fullCookie, cUser) = extractFacebookCookies(tabCookieManager)
+                    if (!cUser.isNullOrBlank()) {
+                        onAccountCreated(tabId, cUser, fullCookie)
+                    } else if (url != null && (url.contains("account_disabled", ignoreCase = true) || url.contains("/checkpoint/disabled", ignoreCase = true))) {
+                        onAccountFailed(tabId, "Account disabled")
+                    }
+                }
+                onUpdateState(tabId, url, view?.title, 100, false, view?.canGoBack(), view?.canGoForward())
+                injectRunner(view, url)
+                view?.postDelayed(
+                    { view.evaluateJavascript("if (window._rchubInspectNow) window._rchubInspectNow();", null) },
+                    1200L
+                )
+                view?.postDelayed(
+                    { view.evaluateJavascript("if (window._rchubInspectNow) window._rchubInspectNow();", null) },
+                    2500L
+                )
             }
         }
 

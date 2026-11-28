@@ -80,8 +80,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     checkNumberBeforeCreate = initial.checkNumberBeforeCreate,
                     createdAccounts = restoredCreated,
                     savedHistory = restoredHistory,
-                    showTelegramJoinDialog = !initial.hideTelegramDialog,
-                    showWebViews = initial.showWebViews
+                    showTelegramJoinDialog = !initial.hideTelegramDialog
                 )
             }
             checkApiHealth()
@@ -319,15 +318,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectWebTab(tabId: Int) {
         _uiState.update { it.copy(activeTabId = tabId) }
-    }
-
-    fun openWebTabInWorkspace(tabId: Int) {
-        _uiState.update {
-            it.copy(
-                activeTabId = tabId,
-                currentDestination = AppDestination.WEB
-            )
-        }
     }
 
     fun closeWebTab(tabId: Int) {
@@ -579,9 +569,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setShowWebViews(show: Boolean) {
         _uiState.update { it.copy(showWebViews = show) }
-        viewModelScope.launch {
-            prefsRepo.saveShowWebViews(show)
-        }
     }
 
     fun clearCreatedAccounts() {

@@ -33,12 +33,10 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.SignalCellularAlt
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Key
-import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.SignalCellularAlt
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -70,10 +68,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.security.TamperGuard
@@ -161,7 +161,6 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
     val navItems = listOf(
         Triple(AppDestination.HOME, stringResource(R.string.nav_home), Pair(Icons.Filled.Home, Icons.Outlined.Home)),
         Triple(AppDestination.HISTORY, stringResource(R.string.nav_history), Pair(Icons.Filled.History, Icons.Outlined.History)),
-        Triple(AppDestination.WEB, stringResource(R.string.nav_web), Pair(Icons.Filled.Language, Icons.Outlined.Language)),
         Triple(AppDestination.RANGES, stringResource(R.string.nav_ranges), Pair(Icons.Filled.SignalCellularAlt, Icons.Outlined.SignalCellularAlt)),
         Triple(AppDestination.OTP_API, stringResource(R.string.nav_otp_api), Pair(Icons.Filled.Key, Icons.Outlined.Key))
     )
@@ -171,22 +170,61 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
         latestUiState.webTabs.firstOrNull { it.tabId == id }
     }
     val getLivePassword: () -> String = { latestUiState.inputPassword }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
-    LaunchedEffect(uiState.webTabs, uiState.isLiveChecking) {
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_RESUME) {
+                val hasActive = latestUiState.webTabs.any {
+                    it.accountOutcome == com.example.ui.state.WebAccountOutcome.IN_PROGRESS || it.isPollingOtp
+                } || latestUiState.isLiveChecking || latestUiState.createdAccounts.any { it.isWaitingOtp }
+                if (hasActive) {
+                    webViewPool.values.forEach { wv ->
+                        wv.onResume()
+                        wv.resumeTimers()
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(uiState.webTabs, uiState.isLiveChecking, uiState.createdAccounts) {
         val hasActiveWork = uiState.webTabs.any {
             it.accountOutcome == com.example.ui.state.WebAccountOutcome.IN_PROGRESS || it.isPollingOtp
-        } || uiState.isLiveChecking
+        } || uiState.isLiveChecking || uiState.createdAccounts.any { it.isWaitingOtp }
 
         if (hasActiveWork) {
             val count = uiState.webTabs.count { it.accountOutcome == com.example.ui.state.WebAccountOutcome.IN_PROGRESS }
+            val waitingOtpCount = uiState.createdAccounts.count { it.isWaitingOtp }
             val status = when {
                 count > 0 -> "Creating accounts: $count tab(s) active..."
+                waitingOtpCount > 0 -> "Waiting for OTP ($waitingOtpCount account)..."
                 uiState.isLiveChecking -> "Checking Live UID in background..."
                 else -> "Running automation in background (minimized)..."
             }
             BackgroundWorkspaceService.start(context, status)
-        } else if (uiState.webTabs.isEmpty() && !uiState.isLiveChecking) {
+        } else {
             BackgroundWorkspaceService.stop(context)
+        }
+    }
+
+    // Keep background WebViews ticking and inspecting even when minimized
+    LaunchedEffect(uiState.webTabs.any { it.accountOutcome == com.example.ui.state.WebAccountOutcome.IN_PROGRESS }) {
+        val hasRunningTabs = uiState.webTabs.any { it.accountOutcome == com.example.ui.state.WebAccountOutcome.IN_PROGRESS }
+        if (!hasRunningTabs) return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(1500L)
+            latestUiState.webTabs
+                .filter { it.accountOutcome == com.example.ui.state.WebAccountOutcome.IN_PROGRESS }
+                .forEach { tab ->
+                    webViewPool[tab.tabId]?.let { wv ->
+                        wv.onResume()
+                        wv.resumeTimers()
+                        wv.evaluateJavascript("if (window._rchubInspectNow) window._rchubInspectNow();", null)
+                    }
+                }
         }
     }
 
@@ -203,14 +241,9 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        val backgroundTabs = if (uiState.currentDestination == AppDestination.WEB && uiState.showWebViews) {
-            uiState.webTabs.filter { it.tabId != uiState.activeTab?.tabId }
-        } else {
-            uiState.webTabs
-        }
-        if (backgroundTabs.isNotEmpty()) {
+        if (uiState.currentDestination != AppDestination.WEB && uiState.webTabs.isNotEmpty()) {
             HiddenWebViewHost(
-                webTabs = backgroundTabs,
+                webTabs = uiState.webTabs,
                 getLiveTabSession = getLiveTabSession,
                 getLivePassword = getLivePassword,
                 webViewPool = webViewPool,
@@ -254,13 +287,7 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
                                         historyCount = uiState.savedHistory.size
                                     )
                                 },
-                                label = {
-                                    Text(
-                                        text = label,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
+                                label = { Text(label) },
                                 modifier = Modifier.testTag("nav_${dest.name.lowercase()}")
                             )
                         }
@@ -310,12 +337,10 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
                                 onGeneratePassword = viewModel::generateStrongPassword,
                                 onToggleAutoRequest = viewModel::toggleAutoRequestNumber,
                                 onToggleCheckNumber = viewModel::toggleCheckNumberBeforeCreate,
-                                onToggleHideWebViews = { hide -> viewModel.setShowWebViews(!hide) },
                                 onCreateAccountClick = viewModel::launchCreateAccount,
                                 onRefreshBalance = viewModel::refreshBalance,
                                 onOpenRanges = { viewModel.navigateTo(AppDestination.RANGES) },
                                 onOpenApiSettings = { viewModel.navigateTo(AppDestination.OTP_API) },
-                                onOpenWebTab = viewModel::openWebTabInWorkspace,
                                 onClearCreatedAccounts = viewModel::clearCreatedAccounts,
                                 onRetryOtp = viewModel::retryOtpForCreatedAccount,
                                 onSaveAccount = viewModel::saveAccountToHistory,
@@ -365,7 +390,6 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
                                 onStopOtp = viewModel::stopOtpPollingForTab,
                                 onFillPassword = viewModel::sendFillPasswordToWeb,
                                 onFillPhone = viewModel::sendFillPhoneToWeb,
-                                onToggleShowWebViews = { viewModel.setShowWebViews(!uiState.showWebViews) },
                                 onNavigateBackToHome = { viewModel.navigateTo(AppDestination.HOME) },
                                 onCopyMessage = viewModel::showSnackbar
                             )

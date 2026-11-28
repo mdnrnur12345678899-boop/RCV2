@@ -31,16 +31,20 @@ class BackgroundWorkspaceService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (action == ACTION_STOP) {
+            isServiceRunning = false
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
 
+        ensureNotificationChannel()
+        acquireWakeLock()
+
         val statusText = intent?.getStringExtra(EXTRA_STATUS)
             ?.ifBlank { "Automation running in background (minimized)" }
             ?: "Automation running in background (minimized)"
 
-        val notification = buildForegroundNotification(statusText)
+        val notification = buildForegroundNotification(this, statusText)
         val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         } else {
@@ -53,11 +57,13 @@ class BackgroundWorkspaceService : Service() {
             notification,
             serviceType
         )
+        isServiceRunning = true
 
         return START_STICKY
     }
 
     override fun onDestroy() {
+        isServiceRunning = false
         releaseWakeLock()
         super.onDestroy()
     }
@@ -82,43 +88,7 @@ class BackgroundWorkspaceService : Service() {
     }
 
     private fun ensureNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                ?: return
-            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-                val channel = NotificationChannel(
-                    CHANNEL_ID,
-                    "RC Tools Background Automation",
-                    NotificationManager.IMPORTANCE_LOW
-                ).apply {
-                    description = "Keeps account creation and OTP checks active while minimized"
-                    setShowBadge(false)
-                }
-                manager.createNotificationChannel(channel)
-            }
-        }
-    }
-
-    private fun buildForegroundNotification(statusText: String): Notification {
-        val launchIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            NOTIFICATION_ID,
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_otp_notification)
-            .setContentTitle("RC TOOLS V2 • Running in Background")
-            .setContentText(statusText)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(statusText))
-            .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setContentIntent(pendingIntent)
-            .build()
+        ensureNotificationChannel(this)
     }
 
     companion object {
@@ -128,10 +98,64 @@ class BackgroundWorkspaceService : Service() {
         const val ACTION_STOP = "com.example.service.action.STOP"
         const val EXTRA_STATUS = "extra_status"
 
+        @Volatile
+        var isServiceRunning: Boolean = false
+            private set
+
+        private fun ensureNotificationChannel(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    ?: return
+                if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+                    val channel = NotificationChannel(
+                        CHANNEL_ID,
+                        "RC Tools Background Automation",
+                        NotificationManager.IMPORTANCE_LOW
+                    ).apply {
+                        description = "Keeps account creation and OTP checks active while minimized"
+                        setShowBadge(false)
+                    }
+                    manager.createNotificationChannel(channel)
+                }
+            }
+        }
+
+        private fun buildForegroundNotification(context: Context, statusText: String): Notification {
+            val launchIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                NOTIFICATION_ID,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            return NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_otp_notification)
+                .setContentTitle("RC TOOLS V2 • Running in Background")
+                .setContentText(statusText)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(statusText))
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setContentIntent(pendingIntent)
+                .build()
+        }
+
         fun start(context: Context, status: String = "Automation running in background (minimized)") {
+            val cleanStatus = status.ifBlank { "Automation running in background (minimized)" }
+            if (isServiceRunning) {
+                runCatching {
+                    ensureNotificationChannel(context)
+                    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    manager?.notify(NOTIFICATION_ID, buildForegroundNotification(context, cleanStatus))
+                }
+                return
+            }
             val intent = Intent(context, BackgroundWorkspaceService::class.java).apply {
                 action = ACTION_START
-                putExtra(EXTRA_STATUS, status)
+                putExtra(EXTRA_STATUS, cleanStatus)
             }
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -144,6 +168,7 @@ class BackgroundWorkspaceService : Service() {
         }
 
         fun stop(context: Context) {
+            isServiceRunning = false
             val intent = Intent(context, BackgroundWorkspaceService::class.java).apply {
                 action = ACTION_STOP
             }
