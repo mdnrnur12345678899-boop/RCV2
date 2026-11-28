@@ -17,6 +17,12 @@
 -keep public class com.example.service.BackgroundWorkspaceService {
     public <init>();
 }
+-keep public class * extends androidx.lifecycle.ViewModel {
+    public <init>(...);
+}
+-keep public class * extends androidx.lifecycle.AndroidViewModel {
+    public <init>(android.app.Application);
+}
 
 # WebView JavascriptInterface methods
 -keepattributes JavascriptInterface

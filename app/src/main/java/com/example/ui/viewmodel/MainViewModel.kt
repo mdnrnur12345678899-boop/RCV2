@@ -45,6 +45,7 @@ sealed class WebViewCommand {
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val chainReady = com.example.core.AppConfigSync.stageViewModel(application.applicationContext)
     private val prefsRepo = UserPreferencesRepository(application.applicationContext)
     private val apiRepo = RcHubRepository()
 
@@ -59,7 +60,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var nextTabId = 1
 
     init {
-        com.example.core.AppConfigSync.stageViewModel(application.applicationContext)
         OtpNotificationHelper.ensureChannel(application.applicationContext)
         viewModelScope.launch {
             val initial = prefsRepo.userPrefsFlow.first()

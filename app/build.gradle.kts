@@ -185,8 +185,8 @@ android {
     }
     debug {
       isCrunchPngs = false
-      isMinifyEnabled = true
-      isShrinkResources = true
+      isMinifyEnabled = false
+      isShrinkResources = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       buildConfigField("String", "CFG_P", "\"$debugCfgP\"")
       buildConfigField("String", "CFG_R", "\"$cfgR\"")

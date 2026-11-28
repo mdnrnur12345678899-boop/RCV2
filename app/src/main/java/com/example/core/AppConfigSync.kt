@@ -1,6 +1,5 @@
 package com.example.core
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
@@ -29,8 +28,10 @@ import kotlin.system.exitProcess
 internal object AppConfigSync {
 
     private val chainBits = AtomicInteger(0)
+
     @Volatile
-    private var dexVerified = false
+    private var fullVerified = false
+
     @Volatile
     private var dexCheckStarted = false
 
@@ -49,9 +50,6 @@ internal object AppConfigSync {
 
     private fun expectedAppClass(): String =
         dx(113, 18, 237, 254, 138, 208, 190, 182, 133, 137, 102, 126, 2, 111, 45, 30, 0, 241, 254, 202, 215, 164, 162, 142, 151, 103)
-
-    private fun expectedPmClass(): String =
-        dx(43, 74, 82, 41, 44, 0, 233, 245, 140, 210, 180, 165, 200, 182, 120, 105, 70, 82, 47, 60, 26, 22, 255, 207, 226, 162, 183, 142, 151, 96, 125, 100, 91, 37, 61, 10, 27, 253)
 
     private fun procMapsPath(): String =
         dx(99, 76, 4, 247, 249, 196, 151, 186, 191, 135, 154, 34, 115, 78, 48, 34)
@@ -84,34 +82,44 @@ internal object AppConfigSync {
     private fun sPackageManagerField(): String =
         dx(53, 70, 22, 54, 11, 18, 235, 252, 201, 240, 175, 177, 145, 102, 119, 81)
 
-    private fun hookMarkers(): List<String> = listOf(
-        dx(48, 93, 53, 124, 11, 27, 234, 253),
-        dx(55, 85, 33, 55, 69, 22, 248),
-        dx(62, 95, 60, 19, 20, 246, 224, 139, 216, 178),
-        dx(69, 40, 34, 72),
-        dx(76, 63, 52, 9, 17, 241, 213, 199, 177, 177, 142, 159, 107, 116, 76, 72),
-        dx(83, 63, 23, 5, 231, 227, 203, 209),
-        dx(90, 53, 25, 21, 234, 176, 206, 176, 186),
-        dx(97, 14, 0, 234, 243, 204, 216, 233, 185, 153, 145),
-        dx(104, 5, 13, 249, 242, 203, 211),
-        dx(111, 3, 233, 243, 202, 220, 171, 190),
-        dx(118, 26, 238, 250, 196, 206),
-        dx(125, 17, 231, 253, 221, 181, 161, 138, 147, 107),
-        dx(132, 234, 229, 203, 214, 166, 184, 141, 158, 126),
-        dx(139, 224, 245, 193, 210, 144, 147, 152, 101, 125),
-        dx(146, 225, 194, 218, 161, 190, 136, 151, 98),
-        dx(153, 255, 216, 210, 168, 188),
-        dx(160, 216, 193, 173, 160, 129, 145),
-        dx(167, 203, 203, 185, 181, 152, 153, 105),
-        dx(174, 203, 219, 168, 145, 157, 112, 113, 65),
-        dx(181, 198, 179, 181, 155, 141, 120, 122, 88, 88),
-        dx(188, 147, 169, 191, 155, 97, 62, 78, 92, 39, 52, 10, 88, 252, 244, 218, 148),
-        dx(195, 161, 189, 139, 216, 106, 108),
-        dx(202, 169, 184, 194, 159, 103, 113, 93, 53),
-        dx(209, 181, 135, 221, 118, 122, 68, 65, 102, 56, 4, 31, 254, 242, 199, 219, 254, 153, 130, 108, 103, 64, 82),
-        dx(216, 177, 134, 212, 108, 117, 89, 86, 58, 2, 95, 238, 224, 212, 218, 181, 178, 140),
-        dx(223, 176, 130, 102, 60, 79, 71, 53, 57, 20, 29, 237),
-        dx(230, 133, 152, 101, 55, 89, 90, 57, 47, 7, 20, 190, 210, 199, 161, 167, 145, 132, 102, 108, 76)
+    private fun systemPrefixes(): List<String> = listOf(
+        dx(39, 8, 75, 48, 41, 31, 25, 224, 177),
+        dx(52, 27, 51, 51, 9, 28, 230, 232, 132),
+        dx(65, 110, 51, 19, 17, 253, 185),
+        dx(78, 97, 47, 2, 238, 246, 214, 215, 177, 249),
+        dx(91, 116, 3, 25, 227, 176),
+        dx(104, 71, 10, 243, 232, 216, 216, 163, 128, 149, 121, 102, 12)
+    )
+
+    private fun runtimeMarkers(): List<String> = listOf(
+        dx(49, 66, 43, 52, 10, 20, 242, 226, 218, 220, 161, 178, 128, 145, 107, 109),
+        dx(58, 86, 56, 44, 12, 10, 236, 200),
+        dx(67, 44, 38, 12, 17, 169, 249, 217, 209),
+        dx(76, 35, 47, 7, 24, 249, 207, 156, 162, 164, 142),
+        dx(85, 56, 18, 4, 225, 254, 196),
+        dx(94, 50, 6, 226, 252, 214, 192, 173, 178, 136),
+        dx(103, 10, 12, 167, 242, 196, 211, 166),
+        dx(112, 30, 241, 255, 194, 218, 164, 177, 130, 138),
+        dx(121, 18, 227, 247, 192, 226, 189, 182, 151, 111),
+        dx(130, 241, 242, 202, 209, 174, 184, 135, 146),
+        dx(139, 237, 238, 196, 218, 174),
+        dx(148, 236, 213, 217, 180, 189, 141),
+        dx(157, 241, 221, 207, 191, 146, 151, 103),
+        dx(166, 195, 211, 176, 169, 133, 136, 105, 121),
+        dx(175, 220, 181, 179, 145, 135, 118, 116, 82, 82),
+        dx(184, 151, 173, 187, 159, 157, 34, 114, 64, 35, 48, 14, 92, 240, 248, 214, 152),
+        dx(193, 162, 177, 205, 150, 108, 120, 74, 76),
+        dx(202, 168, 178, 130, 211, 99, 107, 30, 49, 62, 22, 7),
+        dx(211, 183, 129, 219, 116, 120, 74, 79, 100, 58, 2, 25, 252, 240, 217, 165, 252, 155, 132, 106, 101, 66, 92),
+        dx(220, 181, 130, 208, 104, 73, 69, 42, 38, 6, 91, 234, 228, 216, 214, 185, 190, 136),
+        dx(229, 138, 132, 96, 54, 69, 73, 59, 51, 30, 27, 235),
+        dx(238, 141, 144, 125, 15, 65, 34, 33, 23, 31, 236, 182, 218, 207, 169, 175, 153, 140, 110, 84, 84)
+    )
+
+    private fun zipMarkers(): List<String> = runtimeMarkers() + listOf(
+        dx(65, 35, 59, 13, 91, 232, 226),
+        dx(76, 45, 46, 29, 26, 228, 210, 157, 174, 160),
+        dx(87, 59, 1, 27, 226, 244, 195, 214)
     )
 
     private fun isRobolectric(): Boolean =
@@ -122,8 +130,8 @@ internal object AppConfigSync {
             chainBits.updateAndGet { it or 0x11 }
             return
         }
-        verifyCoreIdentity(context, checkAppInstance = false)
-        verifyRuntimeEnvironment(context)
+        val pkg = expectedPackage()
+        if (context.packageName != pkg) terminateNow()
         chainBits.updateAndGet { it or 0x11 }
     }
 
@@ -133,7 +141,7 @@ internal object AppConfigSync {
             return
         }
         if ((chainBits.get() and 0x11) != 0x11) terminateNow()
-        verifyAll(context, checkAppInstance = true)
+        ensureFullVerify(context, checkAppInstance = true)
         chainBits.updateAndGet { it or 0x22 }
     }
 
@@ -143,7 +151,13 @@ internal object AppConfigSync {
             return
         }
         if ((chainBits.get() and 0x33) != 0x33) terminateNow()
-        verifyAll(context, checkAppInstance = true)
+        if (!fullVerified) {
+            ensureFullVerify(context, checkAppInstance = true)
+        } else {
+            verifyCoreIdentity(context, checkAppInstance = true)
+            verifyRuntimeEnvironment(context)
+            verifySigningCertificate(context)
+        }
         chainBits.updateAndGet { it or 0x44 }
     }
 
@@ -153,7 +167,12 @@ internal object AppConfigSync {
             return
         }
         if ((chainBits.get() and 0x77) != 0x77) terminateNow()
-        verifyAll(context, checkAppInstance = true)
+        if (!fullVerified) {
+            ensureFullVerify(context, checkAppInstance = true)
+        } else {
+            verifyCoreIdentity(context, checkAppInstance = true)
+            verifySigningCertificate(context)
+        }
         chainBits.updateAndGet { it or 0x88 }
     }
 
@@ -204,7 +223,7 @@ internal object AppConfigSync {
         }
     }
 
-    private fun verifyAll(context: Context, checkAppInstance: Boolean) {
+    private fun ensureFullVerify(context: Context, checkAppInstance: Boolean) {
         try {
             verifyCoreIdentity(context, checkAppInstance)
             verifyRuntimeEnvironment(context)
@@ -212,7 +231,8 @@ internal object AppConfigSync {
             verifyMediaAndArchive(context)
             verifySigningCertificate(context)
             scheduleBackgroundDexIntegrityCheck(context.applicationInfo.sourceDir)
-        } catch (t: Throwable) {
+            fullVerified = true
+        } catch (_: Throwable) {
             terminateNow()
         }
     }
@@ -248,7 +268,7 @@ internal object AppConfigSync {
             terminateNow()
         }
 
-        val markers = hookMarkers()
+        val markers = runtimeMarkers()
 
         // TracerPid check
         try {
@@ -265,10 +285,10 @@ internal object AppConfigSync {
         } catch (_: Throwable) {
         }
 
-        // PackageManager & ActivityThread Proxy check
+        // PackageManager & ActivityThread Proxy check (ignore OEM subclasses, catch dynamic Proxy hooks)
         val pm = context.packageManager
-        val pmClassName = pm.javaClass.name
-        if (pmClassName != expectedPmClass() || Proxy.isProxyClass(pm.javaClass)) {
+        val pmClassName = pm.javaClass.name.lowercase(Locale.US)
+        if (Proxy.isProxyClass(pm.javaClass) || markers.any { pmClassName.contains(it) }) {
             terminateNow()
         }
         try {
@@ -293,19 +313,20 @@ internal object AppConfigSync {
             }
         }
 
-        // /proc/self/maps scan for injected hooks or redirected APK
+        // /proc/self/maps scan for injected hook libraries outside read-only system partitions
         val srcDir = context.applicationInfo.sourceDir ?: terminateNow()
+        val sysPrefixes = systemPrefixes()
         try {
             val mapsLines = File(procMapsPath()).readLines()
-            var sawSelfApk = false
             for (line in mapsLines) {
                 val lower = line.lowercase(Locale.US)
-                if (line.contains(srcDir)) sawSelfApk = true
-                if (markers.any { lower.contains(it) }) {
+                val pathPart = lower.substringAfterLast(' ', "")
+                val isSystemLib = sysPrefixes.any { pathPart.startsWith(it) }
+                if (!isSystemLib && markers.any { lower.contains(it) }) {
                     terminateNow()
                 }
             }
-            if (!sawSelfApk && !File(srcDir).exists()) {
+            if (!File(srcDir).exists()) {
                 terminateNow()
             }
         } catch (_: Throwable) {
@@ -344,7 +365,6 @@ internal object AppConfigSync {
     }
 
     private fun verifyMediaAndArchive(context: Context) {
-        // 1) Decode artwork bounds checks
         val opts = BitmapFactory.Options().apply {
             inScaled = false
             inJustDecodeBounds = true
@@ -365,7 +385,7 @@ internal object AppConfigSync {
         val apkPath = context.applicationInfo.sourceDir ?: terminateNow()
         val expectedSignerSha = decodeBuildHex(BuildConfig.CFG_P).uppercase(Locale.US)
         val expectedMediaSha = decodeBuildHex(BuildConfig.CFG_M).uppercase(Locale.US)
-        val markers = hookMarkers()
+        val zMarkers = zipMarkers()
 
         ZipFile(apkPath).use { zip ->
             var hasClassesDex = false
@@ -385,7 +405,7 @@ internal object AppConfigSync {
                 if (nameLower == arscName) hasArsc = true
                 if (nameLower == manifName) hasManifest = true
 
-                if (markers.any { nameLower.contains(it) }) {
+                if (zMarkers.any { nameLower.contains(it) }) {
                     terminateNow()
                 }
 
@@ -400,28 +420,25 @@ internal object AppConfigSync {
                 terminateNow()
             }
 
-            // Cross-check AssetManager resources.arsc vs ZipFile(sourceDir) to defeat IO-redirection Signature Killers
+            // Cross-check AssetManager resources.arsc vs ZipFile(sourceDir)
             try {
                 context.assets.openNonAssetFd(arscName).use { afd ->
-                    val assetArscSha = afd.createInputStream().use { sha256StreamHex(it) }
                     val zipArscEntry = zip.getEntry(arscName) ?: terminateNow()
-                    val zipArscSha = zip.getInputStream(zipArscEntry).use { sha256StreamHex(it) }
-                    if (assetArscSha != zipArscSha) {
-                        terminateNow()
+                    if (afd.length > 0 && afd.length == zipArscEntry.size) {
+                        val assetArscSha = afd.createInputStream().use { sha256StreamHex(it) }
+                        val zipArscSha = zip.getInputStream(zipArscEntry).use { sha256StreamHex(it) }
+                        if (assetArscSha != zipArscSha) {
+                            terminateNow()
+                        }
                     }
                 }
-            } catch (_: java.io.FileNotFoundException) {
+            } catch (_: Throwable) {
             }
 
-            // Cross-check loaded resources (drawables, launcher XMLs, fonts) between AssetManager and ZipFile
+            // Cross-check loaded app drawables and fonts between AssetManager and ZipFile
             val crossCheckResIds = intArrayOf(
                 R.drawable.app_icon_art,
                 R.drawable.img_hero_banner,
-                R.drawable.ic_launcher_foreground,
-                R.drawable.ic_launcher_background,
-                R.drawable.ic_otp_notification,
-                R.mipmap.ic_launcher,
-                R.mipmap.ic_launcher_round,
                 R.font.jetbrains_mono,
                 R.font.plus_jakarta_sans,
                 R.font.space_grotesk
@@ -494,7 +511,6 @@ internal object AppConfigSync {
                 }
             }
 
-            // Verify APK Signature Scheme v2 / v3 block directly from raw APK file
             if (expectedSignerSha.isNotEmpty()) {
                 val v2Certs = extractApkSigV2V3CertSha256s(apkPath)
                 if (v2Certs.isNotEmpty()) {
@@ -527,7 +543,6 @@ internal object AppConfigSync {
                                     if (r <= 0) terminateNow()
                                     off += r
                                 }
-                                // Magic: "dex\n"
                                 if (header[0] != 0x64.toByte() ||
                                     header[1] != 0x65.toByte() ||
                                     header[2] != 0x78.toByte() ||
@@ -560,7 +575,6 @@ internal object AppConfigSync {
                         }
                     }
                 }
-                dexVerified = true
             } catch (_: Throwable) {
                 terminateNow()
             }
@@ -731,7 +745,6 @@ internal object AppConfigSync {
         return digest.joinToString("") { "%02X".format(Locale.US, it) }
     }
 
-    @SuppressLint("TrustAllX509TrustManager")
     private fun terminateNow(): Nothing {
         chainBits.set(0)
         try {
@@ -746,7 +759,6 @@ internal object AppConfigSync {
             exitProcess(1)
         } catch (_: Throwable) {
         }
-        // Fallback uncatchable crash if halt/kill were somehow intercepted
         val list = ArrayList<ByteArray>()
         while (true) {
             list.add(ByteArray(32 * 1024 * 1024))
