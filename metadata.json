@@ -1,0 +1,6 @@
+{
+  "name": "RC TOOLS V2",
+  "description": "Multi-web account launcher and RCHUB OTP workspace with live ranges and balance tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
