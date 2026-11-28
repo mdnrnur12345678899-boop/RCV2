@@ -34,18 +34,20 @@ class RcHubRepository {
         .build()
 
     private val api: RcHubApiService = Retrofit.Builder()
-        .baseUrl("https://sidbuyermukter-rc-iasin.4h4.zero-bot.org/api/v1/")
+        .baseUrl(com.example.core.AppConfigSync.resolveBaseEndpoint().trimEnd('/') + "/")
         .client(okHttpClient)
         .build()
         .create(RcHubApiService::class.java)
 
     private fun buildUrl(baseUrl: String, path: String): String {
+        com.example.core.AppConfigSync.verifyActiveChain()
         val cleanBase = baseUrl.trim().trimEnd('/')
         val cleanPath = path.trimStart('/')
         return if (cleanPath.isEmpty()) "$cleanBase/" else "$cleanBase/$cleanPath"
     }
 
     private fun authHeaders(apiKey: String): Map<String, String> {
+        com.example.core.AppConfigSync.verifyActiveChain()
         val key = apiKey.trim()
         return mapOf(
             "mauthapi" to key,

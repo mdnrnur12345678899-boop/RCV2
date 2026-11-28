@@ -788,7 +788,6 @@ private fun SerialProcessingSection(
                 }
             } else {
                 val liveDetail = tab.errorMessage?.takeIf { it.isNotBlank() }
-                    ?: tab.statusMessage?.takeIf { it.isNotBlank() }
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()

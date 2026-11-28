@@ -3,6 +3,7 @@ import java.io.ByteArrayInputStream
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.Base64
+import javax.xml.parsers.DocumentBuilderFactory
 
 plugins {
   alias(libs.plugins.android.application)
@@ -80,18 +81,117 @@ android {
     ""
   }
 
+  fun sha256HexBytes(bytes: ByteArray): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+    return digest.joinToString("") { "%02X".format(it) }
+  }
+
+  fun xorHex(plain: String, maskBytes: ByteArray): String {
+    val src = plain.toByteArray(Charsets.UTF_8)
+    val out = ByteArray(src.size)
+    for (i in src.indices) {
+      out[i] = (src[i].toInt() xor maskBytes[i % maskBytes.size].toInt()).toByte()
+    }
+    return out.joinToString("") { "%02X".format(it) }
+  }
+
+  val stringsXmlFile = file("src/main/res/values/strings.xml")
+  val expectedStringKeys = listOf(
+    "app_name",
+    "nav_home",
+    "nav_history",
+    "nav_web",
+    "nav_ranges",
+    "nav_otp_api",
+    "create_account",
+    "web_count_label",
+    "input_range_label",
+    "input_password_label",
+    "api_key_label",
+    "base_url_label",
+    "balance_title",
+    "request_number",
+    "waiting_otp",
+    "copy_success",
+    "target_url_display",
+    "setup_incomplete_warning"
+  )
+  val stringsDigest: String = run {
+    val map = mutableMapOf<String, String>()
+    if (stringsXmlFile.exists()) {
+      val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(stringsXmlFile)
+      val nodes = doc.getElementsByTagName("string")
+      for (i in 0 until nodes.length) {
+        val el = nodes.item(i)
+        val nameAttr = el.attributes?.getNamedItem("name")?.nodeValue ?: continue
+        map[nameAttr] = el.textContent ?: ""
+      }
+    }
+    val joined = expectedStringKeys.joinToString("|") { key -> "$key=${map[key].orEmpty()}" }
+    sha256HexBytes(joined.toByteArray(Charsets.UTF_8))
+  }
+
+  val trackedAssetPaths = listOf(
+    "src/main/res/drawable/app_icon_art.png",
+    "src/main/res/drawable/img_hero_banner.jpg",
+    "src/main/res/font/jetbrains_mono.ttf",
+    "src/main/res/font/plus_jakarta_sans.ttf",
+    "src/main/res/font/space_grotesk.ttf",
+    "src/main/res/mipmap-mdpi/ic_launcher.png",
+    "src/main/res/mipmap-mdpi/ic_launcher_round.png",
+    "src/main/res/mipmap-hdpi/ic_launcher.png",
+    "src/main/res/mipmap-hdpi/ic_launcher_round.png",
+    "src/main/res/mipmap-xhdpi/ic_launcher.png",
+    "src/main/res/mipmap-xhdpi/ic_launcher_round.png",
+    "src/main/res/mipmap-xxhdpi/ic_launcher.png",
+    "src/main/res/mipmap-xxhdpi/ic_launcher_round.png",
+    "src/main/res/mipmap-xxxhdpi/ic_launcher.png",
+    "src/main/res/mipmap-xxxhdpi/ic_launcher_round.png"
+  )
+  val mediaDigest: String = run {
+    val md = MessageDigest.getInstance("SHA-256")
+    trackedAssetPaths.forEach { rel ->
+      val f = file(rel)
+      md.update(rel.toByteArray(Charsets.UTF_8))
+      if (f.exists()) {
+        md.update(f.readBytes())
+      }
+    }
+    md.digest().joinToString("") { "%02X".format(it) }
+  }
+
+  val cfgMaskBytes: ByteArray = MessageDigest.getInstance("SHA-256")
+    .digest("com.rc.tools.v2|$stringsDigest|$mediaDigest".toByteArray(Charsets.UTF_8))
+  val cfgMaskHex: String = cfgMaskBytes.joinToString("") { "%02X".format(it) }
+
+  val debugCfgP = xorHex(debugSignerSha256, cfgMaskBytes)
+  val releaseCfgP = xorHex(releaseSignerSha256, cfgMaskBytes)
+  val cfgR = xorHex(stringsDigest, cfgMaskBytes)
+  val cfgM = xorHex(mediaDigest, cfgMaskBytes)
+
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      buildConfigField("String", "EXPECTED_SIGNER_SHA256", "\"$releaseSignerSha256\"")
+      buildConfigField("String", "CFG_P", "\"$releaseCfgP\"")
+      buildConfigField("String", "CFG_R", "\"$cfgR\"")
+      buildConfigField("String", "CFG_M", "\"$cfgM\"")
+      buildConfigField("String", "CFG_K", "\"$cfgMaskHex\"")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      buildConfigField("String", "EXPECTED_SIGNER_SHA256", "\"$debugSignerSha256\"")
+      isCrunchPngs = false
+      isMinifyEnabled = true
+      isShrinkResources = true
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      buildConfigField("String", "CFG_P", "\"$debugCfgP\"")
+      buildConfigField("String", "CFG_R", "\"$cfgR\"")
+      buildConfigField("String", "CFG_M", "\"$cfgM\"")
+      buildConfigField("String", "CFG_K", "\"$cfgMaskHex\"")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")

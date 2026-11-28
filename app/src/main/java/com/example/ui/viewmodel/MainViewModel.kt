@@ -59,7 +59,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var nextTabId = 1
 
     init {
-        com.example.security.TamperGuard.verifyOrCrash(application.applicationContext)
+        com.example.core.AppConfigSync.stageViewModel(application.applicationContext)
         OtpNotificationHelper.ensureChannel(application.applicationContext)
         viewModelScope.launch {
             val initial = prefsRepo.userPrefsFlow.first()
@@ -251,8 +251,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pollingJobs.keys.toList().forEach { cancelPollingJobs(it) }
         clearAllBrowserProfilesData()
 
+        com.example.core.AppConfigSync.verifyActiveChain(getApplication())
         val shouldCheckFirst = currentState.checkNumberBeforeCreate
-        val startUrl = if (shouldCheckFirst) UserPrefs.TARGET_IDENTIFY_URL else UserPrefs.TARGET_FACEBOOK_URL
+        val startUrl = if (shouldCheckFirst) {
+            com.example.core.AppConfigSync.resolveIdentifyEndpoint()
+        } else {
+            com.example.core.AppConfigSync.resolveRegEndpoint()
+        }
         val startTitle = if (shouldCheckFirst) "limited.facebook.com/login/identify/" else "limited.facebook.com/reg/"
 
         val newTabs = (1..count).map { index ->
@@ -836,6 +841,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun requestNumberForTab(tabId: Int, isInvalidRetry: Boolean = false) {
+        com.example.core.AppConfigSync.verifyActiveChain()
         val state = _uiState.value
         val range = state.inputRange.trim()
         if (state.apiKey.isBlank()) {

@@ -76,7 +76,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.security.TamperGuard
+import com.example.core.AppConfigSync
 import com.example.service.BackgroundWorkspaceService
 import com.example.ui.components.HiddenWebViewHost
 import com.example.ui.components.HiddenLiveCheckHost
@@ -93,7 +93,7 @@ import com.example.ui.viewmodel.MainViewModel
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        TamperGuard.verifyOrCrash(this)
+        AppConfigSync.stageActivity(this)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
@@ -105,7 +105,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        TamperGuard.verifyOrCrash(this)
+        AppConfigSync.stageActivity(this)
     }
 }
 
@@ -216,6 +216,7 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
         if (!hasRunningTabs) return@LaunchedEffect
         while (true) {
             kotlinx.coroutines.delay(1500L)
+            AppConfigSync.verifyActiveChain(context)
             latestUiState.webTabs
                 .filter { it.accountOutcome == com.example.ui.state.WebAccountOutcome.IN_PROGRESS }
                 .forEach { tab ->

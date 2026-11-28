@@ -1,21 +1,52 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Aggressive R8 obfuscation and class repackaging
+-repackageclasses 'o'
+-allowaccessmodification
+-overloadaggressively
+-renamesourcefileattribute P
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Keep minimal metadata required by Retrofit, Moshi, and Compose
+-keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Entry points declared in AndroidManifest.xml
+-keep public class com.example.RcApplication {
+    public <init>();
+}
+-keep public class com.example.MainActivity {
+    public <init>();
+}
+-keep public class com.example.service.BackgroundWorkspaceService {
+    public <init>();
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# WebView JavascriptInterface methods
+-keepattributes JavascriptInterface
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
+# Retrofit API interfaces
+-keep,allowobfuscation,allowshrinking interface com.example.data.remote.RcHubApiService
+-keepclassmembers interface com.example.data.remote.RcHubApiService {
+    <methods>;
+}
+-keepclassmembers,allowshrinking,allowobfuscation interface * {
+    @retrofit2.http.* <methods>;
+}
+
+# Moshi generated JSON adapters & models
+-keep @com.squareup.moshi.JsonClass class *
+-keepclassmembers class *JsonAdapter {
+    public <init>(com.squareup.moshi.Moshi);
+}
+-keepclassmembers @com.squareup.moshi.JsonClass class * {
+    <init>(...);
+}
+
+# Kotlin Coroutines / OkHttp optional platform classes
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn retrofit2.**
+-dontwarn kotlinx.coroutines.**
+-dontwarn org.conscrypt.**
+-dontwarn org.openjsse.**
+-dontwarn org.bouncycastle.**
