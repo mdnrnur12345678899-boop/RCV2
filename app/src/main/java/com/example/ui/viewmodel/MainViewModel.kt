@@ -41,6 +41,7 @@ sealed class WebViewCommand {
     data class FillPassword(val tabId: Int, val password: String, val copyToClipboard: Boolean = true) : WebViewCommand()
     data class FillPhone(val tabId: Int, val phone: String, val copyToClipboard: Boolean = true) : WebViewCommand()
     data class FillOtp(val tabId: Int, val otp: String) : WebViewCommand()
+    data class ProceedSignUpClick(val tabId: Int) : WebViewCommand()
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -78,6 +79,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     inputPassword = initial.inputPassword,
                     autoRequestNumber = initial.autoRequestNumber,
                     checkNumberBeforeCreate = initial.checkNumberBeforeCreate,
+                    proxyEnabled = initial.proxyEnabled,
+                    proxyProtocol = com.example.network.ProxyProtocol.fromString(initial.proxyProtocol),
+                    proxyHost = initial.proxyHost,
+                    proxyPort = initial.proxyPort,
+                    proxyUsername = initial.proxyUsername,
+                    proxyPassword = initial.proxyPassword,
+                    proxyPoolText = initial.proxyPoolText,
                     createdAccounts = restoredCreated,
                     savedHistory = restoredHistory,
                     showTelegramJoinDialog = !initial.hideTelegramDialog
@@ -242,13 +250,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(webCountText = count.toString()) }
         }
 
-        // Clean up existing tabs and polling jobs before launching fresh batch
+        // Clean up existing tabs, polling jobs, and active tab proxies before launching fresh batch
         val oldIds = _uiState.value.webTabs.map { it.tabId }
         oldIds.forEach { id ->
             cancelPollingJobs(id)
             _webCommands.tryEmit(WebViewCommand.DestroyTab(id))
         }
         pollingJobs.keys.toList().forEach { cancelPollingJobs(it) }
+        viewModelScope.launch {
+            com.example.network.InAppProxyManager.deactivateAll()
+        }
         clearAllBrowserProfilesData()
 
         com.example.core.AppConfigSync.verifyActiveChain(getApplication())
@@ -327,6 +338,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeWebTab(tabId: Int) {
         cancelPollingJobs(tabId)
+        deactivateProxyForTab(tabId)
         _webCommands.tryEmit(WebViewCommand.DestroyTab(tabId))
         _uiState.update { state ->
             val remaining = state.webTabs.filterNot { it.tabId == tabId }
@@ -381,6 +393,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendWebResetSession(tabId: Int) {
         cancelPollingJobs(tabId)
+        deactivateProxyForTab(tabId)
         val shouldCheck = _uiState.value.checkNumberBeforeCreate
         val targetUrl = if (shouldCheck) UserPrefs.TARGET_IDENTIFY_URL else UserPrefs.TARGET_FACEBOOK_URL
         val targetTitle = if (shouldCheck) "limited.facebook.com/login/identify/" else "limited.facebook.com/reg/"
@@ -394,6 +407,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isIdentifyStage = shouldCheck,
                 isIdentifySearchSubmitted = false,
                 identifyRetries = 0,
+                isProxyConnecting = false,
+                isProxyActive = false,
+                activeProxyLabel = null,
                 url = targetUrl,
                 pageTitle = targetTitle
             )
@@ -413,6 +429,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val tab = currentState.webTabs.firstOrNull { it.tabId == tabId } ?: return
         if (tab.accountOutcome == WebAccountOutcome.SUCCESS && tab.createdRecord?.cUser == cUser) return
         if (currentState.createdAccounts.any { it.cUser == cUser }) return
+
+        // Turn OFF proxy for this tab as soon as c_user arrives
+        deactivateProxyForTab(tabId)
 
         val number = tab.allocatedNumber?.let { it.fullNumber.ifBlank { "+${it.noPlusNumber}" } }.orEmpty()
         val existingOtp = tab.receivedOtp?.otp?.trim().orEmpty()
@@ -436,7 +455,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         failureReason = null,
                         isPollingOtp = shouldPollOtp,
                         errorMessage = null,
-                        statusMessage = "successfully created"
+                        statusMessage = "successfully created",
+                        isProxyConnecting = false,
+                        isProxyActive = false,
+                        activeProxyLabel = null
                     )
                 } else {
                     it
@@ -468,6 +490,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (tab.accountOutcome == WebAccountOutcome.SUCCESS || tab.accountOutcome == WebAccountOutcome.FAILED) return
 
         cancelPollingJobs(tabId)
+        deactivateProxyForTab(tabId)
         val cleanReason = reason.trim().ifBlank { "Sorry, something went wrong" }
         updateTab(tabId) {
             it.copy(
@@ -475,7 +498,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 failureReason = cleanReason,
                 isPollingOtp = false,
                 errorMessage = "Failed: $cleanReason",
-                statusMessage = "Failed"
+                statusMessage = "Failed",
+                isProxyConnecting = false,
+                isProxyActive = false,
+                activeProxyLabel = null
             )
         }
     }
@@ -1322,9 +1348,249 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openProxyDialog() {
+        _uiState.update {
+            it.copy(
+                showProxyDialog = true,
+                proxyTestResult = null,
+                proxyTestSuccess = null
+            )
+        }
+    }
+
+    fun dismissProxyDialog() {
+        _uiState.update { it.copy(showProxyDialog = false) }
+    }
+
+    fun toggleProxyEnabled(enabled: Boolean) {
+        if (enabled && !_uiState.value.hasValidProxyConfigured) {
+            openProxyDialog()
+            showSnackbar("Set proxy host & port first")
+            return
+        }
+        _uiState.update { it.copy(proxyEnabled = enabled) }
+        viewModelScope.launch {
+            prefsRepo.saveProxyEnabled(enabled)
+            if (!enabled) {
+                com.example.network.InAppProxyManager.deactivateAll()
+                _uiState.update { state ->
+                    state.copy(
+                        webTabs = state.webTabs.map {
+                            it.copy(isProxyConnecting = false, isProxyActive = false, activeProxyLabel = null)
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveProxySettings(
+        enabled: Boolean,
+        protocol: com.example.network.ProxyProtocol,
+        host: String,
+        port: Int,
+        username: String,
+        password: String,
+        poolText: String
+    ) {
+        val cleanHost = host.trim()
+        val parsedPool = com.example.network.ProxyParser.parsePool(poolText, protocol)
+        val hasSingle = cleanHost.isNotBlank() && port in 1..65535
+        val finalEnabled = enabled && (hasSingle || parsedPool.isNotEmpty())
+
+        _uiState.update {
+            it.copy(
+                proxyEnabled = finalEnabled,
+                proxyProtocol = protocol,
+                proxyHost = cleanHost,
+                proxyPort = if (port in 1..65535) port else 0,
+                proxyUsername = username.trim(),
+                proxyPassword = password,
+                proxyPoolText = poolText,
+                showProxyDialog = false,
+                snackbarMessage = if (hasSingle || parsedPool.isNotEmpty()) {
+                    if (finalEnabled) "Proxy saved & Auto ON" else "Proxy saved (Auto OFF)"
+                } else {
+                    "Proxy cleared"
+                }
+            )
+        }
+        viewModelScope.launch {
+            prefsRepo.saveProxyConfig(
+                enabled = finalEnabled,
+                protocol = protocol.name,
+                host = cleanHost,
+                port = if (port in 1..65535) port else 0,
+                username = username.trim(),
+                password = password,
+                poolText = poolText
+            )
+            if (!finalEnabled) {
+                com.example.network.InAppProxyManager.deactivateAll()
+                _uiState.update { state ->
+                    state.copy(
+                        webTabs = state.webTabs.map {
+                            it.copy(isProxyConnecting = false, isProxyActive = false, activeProxyLabel = null)
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearProxySettings() {
+        saveProxySettings(
+            enabled = false,
+            protocol = com.example.network.ProxyProtocol.HTTP,
+            host = "",
+            port = 0,
+            username = "",
+            password = "",
+            poolText = ""
+        )
+    }
+
+    fun testProxySettings(
+        protocol: com.example.network.ProxyProtocol,
+        host: String,
+        port: Int,
+        username: String,
+        password: String,
+        poolText: String
+    ) {
+        val pool = com.example.network.ProxyParser.parsePool(poolText, protocol)
+        val single = com.example.network.ProxyEndpoint(
+            type = protocol,
+            host = host.trim(),
+            port = port,
+            username = username.trim(),
+            password = password
+        ).takeIf { it.isValid }
+        val target = pool.firstOrNull() ?: single
+        if (target == null) {
+            _uiState.update {
+                it.copy(
+                    isTestingProxy = false,
+                    proxyTestResult = "Enter a valid proxy Host and Port first",
+                    proxyTestSuccess = false
+                )
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                isTestingProxy = true,
+                proxyTestResult = "Testing ${target.shortLabel()}...",
+                proxyTestSuccess = null
+            )
+        }
+        viewModelScope.launch {
+            val res = com.example.network.InAppProxyManager.testProxyConnection(target)
+            _uiState.update {
+                it.copy(
+                    isTestingProxy = false,
+                    proxyTestResult = res.getOrElse { err -> err.message ?: "Connection failed" },
+                    proxyTestSuccess = res.isSuccess
+                )
+            }
+        }
+    }
+
+    fun onBeforeTabSignUpClick(tabId: Int) {
+        val state = _uiState.value
+        val tab = state.webTabs.firstOrNull { it.tabId == tabId }
+        if (tab == null || !state.proxyEnabled) {
+            _webCommands.tryEmit(WebViewCommand.ProceedSignUpClick(tabId))
+            return
+        }
+        val primary = state.configuredProxyEndpoint ?: com.example.network.ProxyEndpoint()
+        val endpoint = com.example.network.InAppProxyManager.pickEndpointForSlot(
+            browserSlot = tab.browserSlot,
+            primary = primary,
+            pool = state.configuredProxyPool
+        )
+        if (endpoint == null || !endpoint.isValid) {
+            _webCommands.tryEmit(WebViewCommand.ProceedSignUpClick(tabId))
+            return
+        }
+        if (tab.isProxyActive && com.example.network.InAppProxyManager.isTabProxyActive(tabId)) {
+            _webCommands.tryEmit(WebViewCommand.ProceedSignUpClick(tabId))
+            return
+        }
+
+        updateTab(tabId) {
+            it.copy(
+                isProxyConnecting = true,
+                activeProxyLabel = endpoint.shortLabel()
+            )
+        }
+        viewModelScope.launch {
+            val ok = com.example.network.InAppProxyManager.activateForTab(tabId, endpoint)
+            updateTab(tabId) {
+                it.copy(
+                    isProxyConnecting = false,
+                    isProxyActive = ok,
+                    activeProxyLabel = if (ok) endpoint.shortLabel() else null
+                )
+            }
+            _webCommands.tryEmit(WebViewCommand.ProceedSignUpClick(tabId))
+        }
+    }
+
+    fun toggleProxyForSingleTab(tabId: Int) {
+        val state = _uiState.value
+        val tab = state.webTabs.firstOrNull { it.tabId == tabId } ?: return
+        if (tab.isProxyActive) {
+            deactivateProxyForTab(tabId)
+            showSnackbar("Tab ${tab.label} Proxy OFF")
+            return
+        }
+        val primary = state.configuredProxyEndpoint ?: com.example.network.ProxyEndpoint()
+        val endpoint = com.example.network.InAppProxyManager.pickEndpointForSlot(
+            browserSlot = tab.browserSlot,
+            primary = primary,
+            pool = state.configuredProxyPool
+        )
+        if (endpoint == null || !endpoint.isValid) {
+            openProxyDialog()
+            showSnackbar("Set proxy first")
+            return
+        }
+        updateTab(tabId) {
+            it.copy(isProxyConnecting = true, activeProxyLabel = endpoint.shortLabel())
+        }
+        viewModelScope.launch {
+            val ok = com.example.network.InAppProxyManager.activateForTab(tabId, endpoint)
+            updateTab(tabId) {
+                it.copy(
+                    isProxyConnecting = false,
+                    isProxyActive = ok,
+                    activeProxyLabel = if (ok) endpoint.shortLabel() else null
+                )
+            }
+            showSnackbar(if (ok) "Tab ${tab.label} Proxy ON" else "Proxy unavailable on this WebView")
+        }
+    }
+
+    private fun deactivateProxyForTab(tabId: Int) {
+        updateTab(tabId) {
+            if (it.isProxyActive || it.isProxyConnecting || it.activeProxyLabel != null) {
+                it.copy(isProxyConnecting = false, isProxyActive = false, activeProxyLabel = null)
+            } else {
+                it
+            }
+        }
+        viewModelScope.launch {
+            com.example.network.InAppProxyManager.deactivateForTab(tabId)
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         pollingJobs.values.forEach { it.cancel() }
         timerJobs.values.forEach { it.cancel() }
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            com.example.network.InAppProxyManager.deactivateAll()
+        }
     }
 }

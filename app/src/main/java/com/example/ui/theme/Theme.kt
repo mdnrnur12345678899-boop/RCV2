@@ -1,11 +1,9 @@
 package com.example.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -38,34 +36,6 @@ private val DarkColorScheme = darkColorScheme(
     outlineVariant = Color(0xFF1E293B)
 )
 
-private val LightColorScheme = lightColorScheme(
-    primary = EmeraldDark,
-    onPrimary = Color.White,
-    primaryContainer = EmeraldContainerLight,
-    onPrimaryContainer = Color(0xFF064E3B),
-    secondary = CyanDark,
-    onSecondary = Color.White,
-    secondaryContainer = CyanContainerLight,
-    onSecondaryContainer = Color(0xFF164E63),
-    tertiary = AmberHighlight,
-    onTertiary = Color.White,
-    tertiaryContainer = AmberContainerLight,
-    onTertiaryContainer = Color(0xFF78350F),
-    error = RoseError,
-    onError = Color.White,
-    errorContainer = RoseContainerLight,
-    onErrorContainer = Color(0xFF881337),
-    background = LightBackground,
-    onBackground = LightTextPrimary,
-    surface = LightSurface,
-    onSurface = LightTextPrimary,
-    surfaceVariant = LightSurfaceVariant,
-    onSurfaceVariant = LightTextSecondary,
-    surfaceContainerHigh = LightSurfaceElevated,
-    outline = LightOutline,
-    outlineVariant = Color(0xFFE2E8F0)
-)
-
 val AppShapes = Shapes(
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(16.dp),
@@ -75,10 +45,10 @@ val AppShapes = Shapes(
 
 @Composable
 fun RCHubTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
+    val colorScheme = if (darkTheme) DarkColorScheme else DarkColorScheme
 
     MaterialTheme(
         colorScheme = colorScheme,

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -107,6 +108,9 @@ fun HomeScreen(
     onSaveAccount: (CreatedAccountRecord) -> Unit,
     onLiveCheckAccount: (String) -> Unit,
     onCloseTab: (Int) -> Unit,
+    onOpenSetProxy: () -> Unit,
+    onToggleProxyEnabled: (Boolean) -> Unit,
+    onToggleTabProxy: (Int) -> Unit,
     onCopyMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -207,31 +211,67 @@ fun HomeScreen(
                             }
                         }
 
-                        Surface(
-                            color = Color(0x28FFFFFF),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, Color(0x33FFFFFF)),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable(onClick = onOpenApiSettings)
-                                .testTag("open_api_settings_button")
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            Surface(
+                                color = if (uiState.proxyEnabled) Color(0x3310B981) else Color(0x28FFFFFF),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (uiState.proxyEnabled) Color(0x8834D399) else Color(0x33FFFFFF)
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(onClick = onOpenSetProxy)
+                                    .testTag("open_set_proxy_header_button")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Settings,
-                                    contentDescription = "API settings",
-                                    tint = Color(0xFF34D399),
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = if (uiState.apiKey.isBlank()) "Set Key" else "API",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Security,
+                                        contentDescription = "Set proxy",
+                                        tint = if (uiState.proxyEnabled) Color(0xFF34D399) else Color(0xFF94A3B8),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = if (uiState.proxyEnabled) "Proxy ON" else "Set Proxy",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                color = Color(0x28FFFFFF),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, Color(0x33FFFFFF)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(onClick = onOpenApiSettings)
+                                    .testTag("open_api_settings_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Settings,
+                                        contentDescription = "API settings",
+                                        tint = Color(0xFF34D399),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = if (uiState.apiKey.isBlank()) "Set Key" else "API",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White
+                                    )
+                                }
                             }
                         }
                     }
@@ -592,6 +632,80 @@ fun HomeScreen(
                         )
                     }
 
+                    // Set Proxy Row (In-App Per-Tab Auto Proxy)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onOpenSetProxy)
+                                .padding(vertical = 2.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Security,
+                                    contentDescription = "Set proxy",
+                                    tint = if (uiState.proxyEnabled) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Set proxy",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Surface(
+                                    color = if (uiState.hasValidProxyConfigured) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    },
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = uiState.proxySummaryLabel,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (uiState.hasValidProxyConfigured) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (uiState.proxyEnabled) {
+                                    "Connects before Sign Up • Off on c_user"
+                                } else {
+                                    "Tap to configure in-app proxy"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = uiState.proxyEnabled,
+                            onCheckedChange = onToggleProxyEnabled,
+                            modifier = Modifier.testTag("home_proxy_enabled_switch")
+                        )
+                    }
+
                     AnimatedVisibility(visible = uiState.setupErrorMessage != null) {
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f),
@@ -656,6 +770,8 @@ fun HomeScreen(
                 item {
                     SerialProcessingSection(
                         serialTabs = serialActiveAndFailedTabs,
+                        hasProxyConfigured = uiState.hasValidProxyConfigured,
+                        onToggleTabProxy = onToggleTabProxy,
                         onCloseTab = onCloseTab
                     )
                 }
@@ -719,6 +835,8 @@ private fun CreatedAccountsSection(
 @Composable
 private fun SerialProcessingSection(
     serialTabs: List<WebTabSession>,
+    hasProxyConfigured: Boolean,
+    onToggleTabProxy: (Int) -> Unit,
     onCloseTab: (Int) -> Unit
 ) {
     Column(
@@ -812,15 +930,55 @@ private fun SerialProcessingSection(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Text(
-                                text = "$serialNum. Processing...",
-                                fontFamily = JetBrainsMonoFontFamily,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "$serialNum. Processing...",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (hasProxyConfigured || tab.isProxyActive || tab.isProxyConnecting) {
+                                    Surface(
+                                        color = when {
+                                            tab.isProxyActive -> MaterialTheme.colorScheme.primaryContainer
+                                            tab.isProxyConnecting -> MaterialTheme.colorScheme.secondaryContainer
+                                            else -> MaterialTheme.colorScheme.surface
+                                        },
+                                        shape = RoundedCornerShape(6.dp),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (tab.isProxyActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                        ),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable { onToggleTabProxy(tab.tabId) }
+                                            .testTag("tab_proxy_toggle_${tab.tabId}")
+                                    ) {
+                                        Text(
+                                            text = when {
+                                                tab.isProxyConnecting -> "Proxy..."
+                                                tab.isProxyActive -> "Proxy ON"
+                                                else -> "Proxy OFF"
+                                            },
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = when {
+                                                tab.isProxyActive -> MaterialTheme.colorScheme.primary
+                                                tab.isProxyConnecting -> MaterialTheme.colorScheme.secondary
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
                             if (!liveDetail.isNullOrBlank()) {
                                 Text(
                                     text = liveDetail,

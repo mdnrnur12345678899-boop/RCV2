@@ -17,12 +17,19 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -166,7 +173,8 @@ private class RchubWebBridge(
     private val onStepStatus: (tabId: Int, status: String) -> Unit,
     private val onIdentifySearchSubmitted: (tabId: Int) -> Unit,
     private val onIdentifyFreshNumber: (tabId: Int) -> Unit,
-    private val onIdentifyAccountFound: (tabId: Int) -> Unit
+    private val onIdentifyAccountFound: (tabId: Int) -> Unit,
+    private val onBeforeSignUpClick: (tabId: Int) -> Unit
 ) {
     @JavascriptInterface
     fun checkCookies() {
@@ -239,6 +247,13 @@ private class RchubWebBridge(
             }
         }
     }
+
+    @JavascriptInterface
+    fun onBeforeSignUpClick() {
+        webView.post {
+            onBeforeSignUpClick(tabId)
+        }
+    }
 }
 
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
@@ -259,6 +274,7 @@ fun createConfiguredWebView(
     onIdentifySearchSubmitted: (tabId: Int) -> Unit = {},
     onIdentifyFreshNumber: (tabId: Int) -> Unit = {},
     onIdentifyAccountFound: (tabId: Int) -> Unit = {},
+    onBeforeSignUpClick: (tabId: Int) -> Unit = {},
     onUpdateState: (
         tabId: Int,
         url: String?,
@@ -275,7 +291,7 @@ fun createConfiguredWebView(
         val tabCookieManager = isolatedCtx.cookieManager
 
         setBackgroundColor(android.graphics.Color.WHITE)
-        setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+        setLayerType(android.view.View.LAYER_TYPE_NONE, null)
         isVerticalScrollBarEnabled = true
         isHorizontalScrollBarEnabled = false
         layoutParams = FrameLayout.LayoutParams(
@@ -326,7 +342,8 @@ fun createConfiguredWebView(
                 onStepStatus = onStepStatus,
                 onIdentifySearchSubmitted = onIdentifySearchSubmitted,
                 onIdentifyFreshNumber = onIdentifyFreshNumber,
-                onIdentifyAccountFound = onIdentifyAccountFound
+                onIdentifyAccountFound = onIdentifyAccountFound,
+                onBeforeSignUpClick = onBeforeSignUpClick
             ),
             "RchubBridge"
         )
@@ -383,9 +400,15 @@ fun createConfiguredWebView(
                                 var out = '';
                                 try {
                                     if (doc.body) {
-                                        var it = doc.body.innerText || '';
                                         var tc = doc.body.textContent || '';
+                                        if (doc === document && tc === window._rchubCachedTextContent && window._rchubCachedReadableText !== undefined) {
+                                            return window._rchubCachedReadableText;
+                                        }
+                                        var it = doc.body.innerText || '';
                                         out = it.trim().length >= 4 ? it : tc;
+                                        if (doc === document) {
+                                            window._rchubCachedTextContent = tc;
+                                        }
                                     } else if (doc.documentElement) {
                                         out = doc.documentElement.textContent || '';
                                     }
@@ -398,6 +421,9 @@ fun createConfiguredWebView(
                                                 if (ft) out += '\n' + ft;
                                             }
                                         } catch (fe) {}
+                                    }
+                                    if (doc === document) {
+                                        window._rchubCachedReadableText = out || '';
                                     }
                                 } catch (e) {}
                                 return out || '';
@@ -492,6 +518,20 @@ fun createConfiguredWebView(
                                 return null;
                             }
 
+                            function isSignUpActionButton(el, isFinalStep) {
+                                if (isFinalStep) return true;
+                                if (!el) return false;
+                                var nameAttr = (el.getAttribute && el.getAttribute('name') || '').toLowerCase();
+                                if (nameAttr === 'websubmit') return true;
+                                var txt = (el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || '').trim().toLowerCase();
+                                return (
+                                    txt === 'sign up' || txt === 'signup' || txt === 'register' ||
+                                    txt === 'সাইন আপ' || txt === 'সাইন-আপ' || txt === 'নিবন্ধন' ||
+                                    txt.indexOf('sign up') === 0 || txt.indexOf('সাইন আপ') === 0 ||
+                                    txt.indexOf('agree and sign up') !== -1 || txt.indexOf('submit and sign up') !== -1
+                                );
+                            }
+
                             function findSignUpButton() {
                                 var submitBtns = document.querySelectorAll('button[name="websubmit"], button[type="submit"], input[type="submit"]');
                                 for (var s = 0; s < submitBtns.length; s++) {
@@ -582,6 +622,7 @@ fun createConfiguredWebView(
                             }
 
                             function runAutoSteps() {
+                                if (window._rchubWaitingProxyForSignUp) return;
                                 var now = Date.now();
                                 if (now - lastActionTime < 750) return;
 
@@ -908,6 +949,7 @@ fun createConfiguredWebView(
                                     var btn = finalSignUpReady ? findSignUpButton() : findNextButton();
                                     if (btn) {
                                         var stepMsg = '';
+                                        var triggersSignUpProxy = finalSignUpReady || (passReadyToAdvance && isSignUpActionButton(btn, false));
                                         if (nameReadyToAdvance) {
                                             stepMsg = 'Filling profile...';
                                         }
@@ -927,12 +969,12 @@ fun createConfiguredWebView(
                                         }
                                         if (passReadyToAdvance) {
                                             window._rchubPassSubmittedFor = window._rchubPassword;
-                                            window._rchubPauseErrorUntil = Date.now() + 1400;
-                                            stepMsg = 'Filling password & clicking Next...';
+                                            window._rchubPauseErrorUntil = Date.now() + 1600;
+                                            stepMsg = triggersSignUpProxy ? 'Connecting proxy & clicking Sign Up...' : 'Filling password & clicking Next...';
                                         }
                                         if (finalSignUpReady) {
                                             window._rchubSignUpClicked = true;
-                                            window._rchubPauseErrorUntil = Date.now() + 1400;
+                                            window._rchubPauseErrorUntil = Date.now() + 1800;
                                             stepMsg = 'Clicking Sign Up...';
                                         }
                                         if (otpReadyToAdvance) {
@@ -945,6 +987,32 @@ fun createConfiguredWebView(
                                             window.RchubBridge.reportStep(stepMsg);
                                         }
                                         lastActionTime = now;
+                                        if (triggersSignUpProxy) {
+                                            window._rchubSignUpClicked = true;
+                                            window._rchubWaitingProxyForSignUp = true;
+                                            window._rchubPendingSignUpBtn = btn;
+                                            window._rchubConfirmSignUpClick = function() {
+                                                if (!window._rchubWaitingProxyForSignUp) return;
+                                                window._rchubWaitingProxyForSignUp = false;
+                                                var targetBtn = window._rchubPendingSignUpBtn || findSignUpButton() || findNextButton();
+                                                window._rchubPendingSignUpBtn = null;
+                                                window._rchubPauseErrorUntil = Date.now() + 2000;
+                                                if (targetBtn) {
+                                                    triggerClick(targetBtn);
+                                                }
+                                            };
+                                            if (window.RchubBridge && typeof window.RchubBridge.onBeforeSignUpClick === 'function') {
+                                                window.RchubBridge.onBeforeSignUpClick();
+                                                setTimeout(function() {
+                                                    if (window._rchubWaitingProxyForSignUp && window._rchubConfirmSignUpClick) {
+                                                        window._rchubConfirmSignUpClick();
+                                                    }
+                                                }, 3500);
+                                            } else {
+                                                window._rchubConfirmSignUpClick();
+                                            }
+                                            return;
+                                        }
                                         setTimeout(function() { triggerClick(btn); }, 350);
                                         return;
                                     }
@@ -1700,9 +1768,12 @@ fun createConfiguredWebView(
 
                             // Run once immediately and then periodically to catch SPA transitions, cookies, and errors
                             window._rchubInspectNow();
-                            setInterval(function() {
+                            window._rchubMainInterval = setInterval(function() {
+                                if (window._rchubResultLocked && !window._rchubWaitingNewNumber) {
+                                    return;
+                                }
                                 if (window._rchubInspectNow) window._rchubInspectNow();
-                            }, 800);
+                            }, 1050);
                         })();
                     """.trimIndent()
             view.evaluateJavascript(js, null)
@@ -1813,15 +1884,24 @@ fun createConfiguredWebView(
             }
         }
 
+        val staggerDelayMs = ((browserSlot - 1).coerceAtLeast(0) * 180L)
         if (clearProfileOnCreate && isolatedCtx.profileName != null) {
             clearCache(false)
             clearHistory()
             clearFormData()
             clearCookiesAndRun(tabCookieManager, isolatedCtx.webStorage, this) {
-                loadUrl(initialUrl)
+                if (staggerDelayMs > 0L) {
+                    postDelayed({ loadUrl(initialUrl) }, staggerDelayMs)
+                } else {
+                    loadUrl(initialUrl)
+                }
             }
         } else {
-            loadUrl(initialUrl)
+            if (staggerDelayMs > 0L) {
+                postDelayed({ loadUrl(initialUrl) }, staggerDelayMs)
+            } else {
+                loadUrl(initialUrl)
+            }
         }
     }
 }
@@ -1877,6 +1957,8 @@ fun handleWebViewCommand(
                         window._rchubGenderSubmitted = false;
                         window._rchubPassSubmittedFor = null;
                         window._rchubSignUpClicked = false;
+                        window._rchubWaitingProxyForSignUp = false;
+                        window._rchubPendingSignUpBtn = null;
                         window._rchubOtpSubmittedFor = null;
                         window._rchubOtp = null;
                         try { localStorage.clear(); } catch(e) {}
@@ -2017,12 +2099,25 @@ fun handleWebViewCommand(
             """.trimIndent()
             webViewPool[cmd.tabId]?.evaluateJavascript(js, null)
         }
+        is WebViewCommand.ProceedSignUpClick -> {
+            webViewPool[cmd.tabId]?.evaluateJavascript(
+                "if (window._rchubConfirmSignUpClick) { window._rchubConfirmSignUpClick(); }",
+                null
+            )
+        }
     }
 }
 
+@Immutable
+data class WebHostTabEntry(
+    val tabId: Int,
+    val browserSlot: Int,
+    val initialUrl: String
+)
+
 @Composable
 fun HiddenWebViewHost(
-    webTabs: List<WebTabSession>,
+    hostEntries: List<WebHostTabEntry>,
     getLiveTabSession: (Int) -> WebTabSession?,
     getLivePassword: () -> String,
     webViewPool: MutableMap<Int, WebView>,
@@ -2041,61 +2136,85 @@ fun HiddenWebViewHost(
     onStepStatus: (tabId: Int, status: String) -> Unit,
     onIdentifySearchSubmitted: (tabId: Int) -> Unit,
     onIdentifyFreshNumber: (tabId: Int) -> Unit,
-    onIdentifyAccountFound: (tabId: Int) -> Unit
+    onIdentifyAccountFound: (tabId: Int) -> Unit,
+    onBeforeSignUpClick: (tabId: Int) -> Unit
 ) {
     val context = LocalContext.current
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        webTabs.forEach { tab ->
-            androidx.compose.runtime.key(tab.tabId) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        FrameLayout(ctx).apply {
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                        }
-                    },
-                    update = { container ->
-                        val webView = webViewPool.getOrPut(tab.tabId) {
-                            createConfiguredWebView(
-                                context = context,
-                                tabId = tab.tabId,
-                                initialUrl = tab.url,
-                                browserSlot = tab.browserSlot,
-                                getAllocatedPhone = {
-                                    getLiveTabSession(tab.tabId)?.allocatedNumber?.let {
-                                        it.fullNumber.ifBlank { "+${it.noPlusNumber}" }
+    // Give each browser tab its own dedicated, non-overlapping grid space so WebViews don't stack or fight overdraw
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .alpha(0.01f)
+    ) {
+        val rows = remember(hostEntries) { hostEntries.chunked(2) }
+        Column(modifier = Modifier.fillMaxSize()) {
+            rows.forEach { rowEntries ->
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    rowEntries.forEach { entry ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                        ) {
+                            androidx.compose.runtime.key(entry.tabId) {
+                                AndroidView(
+                                    modifier = Modifier.fillMaxSize(),
+                                    factory = { ctx ->
+                                        FrameLayout(ctx).apply {
+                                            layoutParams = ViewGroup.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT
+                                            )
+                                        }
+                                    },
+                                    update = { container ->
+                                        val webView = webViewPool.getOrPut(entry.tabId) {
+                                            createConfiguredWebView(
+                                                context = context,
+                                                tabId = entry.tabId,
+                                                initialUrl = entry.initialUrl,
+                                                browserSlot = entry.browserSlot,
+                                                getAllocatedPhone = {
+                                                    getLiveTabSession(entry.tabId)?.allocatedNumber?.let {
+                                                        it.fullNumber.ifBlank { "+${it.noPlusNumber}" }
+                                                    }
+                                                },
+                                                getPassword = getLivePassword,
+                                                isIdentifyStage = { getLiveTabSession(entry.tabId)?.isIdentifyStage == true },
+                                                isIdentifySearchSubmitted = { getLiveTabSession(entry.tabId)?.isIdentifySearchSubmitted == true },
+                                                onAccountCreated = onAccountCreated,
+                                                onAccountFailed = onAccountFailed,
+                                                onInvalidNumber = onInvalidNumber,
+                                                onStepStatus = onStepStatus,
+                                                onIdentifySearchSubmitted = onIdentifySearchSubmitted,
+                                                onIdentifyFreshNumber = onIdentifyFreshNumber,
+                                                onIdentifyAccountFound = onIdentifyAccountFound,
+                                                onBeforeSignUpClick = onBeforeSignUpClick,
+                                                onUpdateState = onUpdateTabWebState
+                                            )
+                                        }
+                                        if (container.childCount != 1 || container.getChildAt(0) !== webView) {
+                                            (webView.parent as? ViewGroup)?.removeView(webView)
+                                            container.removeAllViews()
+                                            container.addView(
+                                                webView,
+                                                FrameLayout.LayoutParams(
+                                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                                )
+                                            )
+                                        }
                                     }
-                                },
-                                getPassword = getLivePassword,
-                                isIdentifyStage = { getLiveTabSession(tab.tabId)?.isIdentifyStage == true },
-                                isIdentifySearchSubmitted = { getLiveTabSession(tab.tabId)?.isIdentifySearchSubmitted == true },
-                                onAccountCreated = onAccountCreated,
-                                onAccountFailed = onAccountFailed,
-                                onInvalidNumber = onInvalidNumber,
-                                onStepStatus = onStepStatus,
-                                onIdentifySearchSubmitted = onIdentifySearchSubmitted,
-                                onIdentifyFreshNumber = onIdentifyFreshNumber,
-                                onIdentifyAccountFound = onIdentifyAccountFound,
-                                onUpdateState = onUpdateTabWebState
-                            )
-                        }
-                        if (container.childCount != 1 || container.getChildAt(0) !== webView) {
-                            (webView.parent as? ViewGroup)?.removeView(webView)
-                            container.removeAllViews()
-                            container.addView(
-                                webView,
-                                FrameLayout.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT
                                 )
-                            )
+                            }
                         }
                     }
-                )
+                }
             }
         }
     }

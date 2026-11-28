@@ -72,7 +72,10 @@ data class WebTabSession(
     val invalidNumberRetries: Int = 0,
     val isIdentifyStage: Boolean = true,
     val isIdentifySearchSubmitted: Boolean = false,
-    val identifyRetries: Int = 0
+    val identifyRetries: Int = 0,
+    val isProxyConnecting: Boolean = false,
+    val isProxyActive: Boolean = false,
+    val activeProxyLabel: String? = null
 )
 
 data class MainUiState(
@@ -85,6 +88,18 @@ data class MainUiState(
     val inputPassword: String = "",
     val autoRequestNumber: Boolean = true,
     val checkNumberBeforeCreate: Boolean = true,
+    // In-App Proxy Config
+    val proxyEnabled: Boolean = false,
+    val proxyProtocol: com.example.network.ProxyProtocol = com.example.network.ProxyProtocol.HTTP,
+    val proxyHost: String = "",
+    val proxyPort: Int = 0,
+    val proxyUsername: String = "",
+    val proxyPassword: String = "",
+    val proxyPoolText: String = "",
+    val showProxyDialog: Boolean = false,
+    val isTestingProxy: Boolean = false,
+    val proxyTestResult: String? = null,
+    val proxyTestSuccess: Boolean? = null,
     // API Health & Balance
     val apiHealth: ApiHealthInfo? = null,
     val isCheckingHealth: Boolean = false,
@@ -124,6 +139,29 @@ data class MainUiState(
 ) {
     val parsedWebCount: Int
         get() = webCountText.toIntOrNull()?.coerceIn(1, 5) ?: 1
+
+    val configuredProxyEndpoint: com.example.network.ProxyEndpoint?
+        get() = com.example.network.ProxyEndpoint(
+            type = proxyProtocol,
+            host = proxyHost.trim(),
+            port = proxyPort,
+            username = proxyUsername.trim(),
+            password = proxyPassword
+        ).takeIf { it.isValid }
+
+    val configuredProxyPool: List<com.example.network.ProxyEndpoint>
+        get() = com.example.network.ProxyParser.parsePool(proxyPoolText, proxyProtocol)
+
+    val hasValidProxyConfigured: Boolean
+        get() = configuredProxyEndpoint != null || configuredProxyPool.isNotEmpty()
+
+    val proxySummaryLabel: String
+        get() = when {
+            configuredProxyPool.size > 1 -> "Pool (${configuredProxyPool.size})"
+            configuredProxyPool.size == 1 -> configuredProxyPool.first().shortLabel()
+            configuredProxyEndpoint != null -> configuredProxyEndpoint!!.shortLabel()
+            else -> "Not set"
+        }
 
     val isApiReady: Boolean
         get() = apiKey.isNotBlank() &&

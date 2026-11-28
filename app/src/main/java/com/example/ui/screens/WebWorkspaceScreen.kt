@@ -111,6 +111,8 @@ fun WebWorkspaceScreen(
     onIdentifySearchSubmitted: (tabId: Int) -> Unit = {},
     onIdentifyFreshNumber: (tabId: Int) -> Unit = {},
     onIdentifyAccountFound: (tabId: Int) -> Unit = {},
+    onBeforeSignUpClick: (tabId: Int) -> Unit = {},
+    onToggleTabProxy: (tabId: Int) -> Unit = {},
     onGoBack: (Int) -> Unit,
     onGoForward: (Int) -> Unit,
     onReload: (Int) -> Unit,
@@ -340,6 +342,35 @@ fun WebWorkspaceScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                            )
+                        }
+
+                        Surface(
+                            color = if (activeTab.isProxyActive) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (activeTab.isProxyActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onToggleTabProxy(activeTab.tabId) }
+                        ) {
+                            Text(
+                                text = when {
+                                    activeTab.isProxyConnecting -> "Proxy..."
+                                    activeTab.isProxyActive -> "Proxy ON"
+                                    else -> "Proxy OFF"
+                                },
+                                fontFamily = JetBrainsMonoFontFamily,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (activeTab.isProxyActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
                             )
                         }
 
@@ -707,6 +738,7 @@ fun WebWorkspaceScreen(
                                     onIdentifySearchSubmitted = onIdentifySearchSubmitted,
                                     onIdentifyFreshNumber = onIdentifyFreshNumber,
                                     onIdentifyAccountFound = onIdentifyAccountFound,
+                                    onBeforeSignUpClick = onBeforeSignUpClick,
                                     onUpdateState = onUpdateTabWebState
                                 )
                             }

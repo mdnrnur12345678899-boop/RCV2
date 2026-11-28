@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -78,8 +79,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.core.AppConfigSync
 import com.example.service.BackgroundWorkspaceService
-import com.example.ui.components.HiddenWebViewHost
 import com.example.ui.components.HiddenLiveCheckHost
+import com.example.ui.components.HiddenWebViewHost
+import com.example.ui.components.SetProxyDialog
+import com.example.ui.components.WebHostTabEntry
 import com.example.ui.components.handleWebViewCommand
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomeScreen
@@ -90,14 +93,19 @@ import com.example.ui.state.AppDestination
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.RCHubTheme
 import com.example.ui.viewmodel.MainViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         AppConfigSync.stageActivity(this)
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         setContent {
-            RCHubTheme {
+            RCHubTheme(darkTheme = true) {
                 RCHubApp()
             }
         }
@@ -210,19 +218,33 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
         }
     }
 
-    // Keep background WebViews ticking and inspecting even when minimized
-    LaunchedEffect(uiState.webTabs.any { it.accountOutcome == com.example.ui.state.WebAccountOutcome.IN_PROGRESS }) {
-        val hasRunningTabs = uiState.webTabs.any { it.accountOutcome == com.example.ui.state.WebAccountOutcome.IN_PROGRESS }
+    // Keep background WebViews ticking smoothly without blocking the UI thread
+    val hasRunningTabs = remember(uiState.webTabs) {
+        uiState.webTabs.any { it.accountOutcome == com.example.ui.state.WebAccountOutcome.IN_PROGRESS }
+    }
+    LaunchedEffect(hasRunningTabs) {
         if (!hasRunningTabs) return@LaunchedEffect
+        var cycle = 0
         while (true) {
-            kotlinx.coroutines.delay(1500L)
-            AppConfigSync.verifyActiveChain(context)
+            kotlinx.coroutines.delay(2000L)
+            cycle++
+            if (cycle % 9 == 1) {
+                withContext(Dispatchers.IO) {
+                    AppConfigSync.verifyActiveChain(context)
+                }
+            } else {
+                AppConfigSync.verifyActiveChain()
+            }
+            var resumedProcessTimers = false
             latestUiState.webTabs
                 .filter { it.accountOutcome == com.example.ui.state.WebAccountOutcome.IN_PROGRESS }
                 .forEach { tab ->
                     webViewPool[tab.tabId]?.let { wv ->
                         wv.onResume()
-                        wv.resumeTimers()
+                        if (!resumedProcessTimers) {
+                            wv.resumeTimers()
+                            resumedProcessTimers = true
+                        }
                         wv.evaluateJavascript("if (window._rchubInspectNow) window._rchubInspectNow();", null)
                     }
                 }
@@ -241,10 +263,17 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
         }
     }
 
+    val structuralTabKey = remember(uiState.webTabs) {
+        uiState.webTabs.map { it.tabId to it.browserSlot }
+    }
+    val hostEntries = remember(structuralTabKey) {
+        uiState.webTabs.map { WebHostTabEntry(it.tabId, it.browserSlot, it.url) }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
-        if (uiState.currentDestination != AppDestination.WEB && uiState.webTabs.isNotEmpty()) {
+        if (uiState.currentDestination != AppDestination.WEB && hostEntries.isNotEmpty()) {
             HiddenWebViewHost(
-                webTabs = uiState.webTabs,
+                hostEntries = hostEntries,
                 getLiveTabSession = getLiveTabSession,
                 getLivePassword = getLivePassword,
                 webViewPool = webViewPool,
@@ -255,7 +284,8 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
                 onStepStatus = viewModel::onWebStepStatus,
                 onIdentifySearchSubmitted = viewModel::onWebIdentifySearchSubmitted,
                 onIdentifyFreshNumber = viewModel::onWebIdentifyFreshNumber,
-                onIdentifyAccountFound = viewModel::onWebIdentifyAccountFound
+                onIdentifyAccountFound = viewModel::onWebIdentifyAccountFound,
+                onBeforeSignUpClick = viewModel::onBeforeTabSignUpClick
             )
         }
 
@@ -347,6 +377,9 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
                                 onSaveAccount = viewModel::saveAccountToHistory,
                                 onLiveCheckAccount = viewModel::openLiveCheckForSingle,
                                 onCloseTab = viewModel::closeWebTab,
+                                onOpenSetProxy = viewModel::openProxyDialog,
+                                onToggleProxyEnabled = viewModel::toggleProxyEnabled,
+                                onToggleTabProxy = viewModel::toggleProxyForSingleTab,
                                 onCopyMessage = viewModel::showSnackbar
                             )
                         }
@@ -383,6 +416,8 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
                                 onIdentifySearchSubmitted = viewModel::onWebIdentifySearchSubmitted,
                                 onIdentifyFreshNumber = viewModel::onWebIdentifyFreshNumber,
                                 onIdentifyAccountFound = viewModel::onWebIdentifyAccountFound,
+                                onBeforeSignUpClick = viewModel::onBeforeTabSignUpClick,
+                                onToggleTabProxy = viewModel::toggleProxyForSingleTab,
                                 onGoBack = viewModel::sendWebGoBack,
                                 onGoForward = viewModel::sendWebGoForward,
                                 onReload = viewModel::sendWebReload,
@@ -414,6 +449,8 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
                             OtpHistorySettingsScreen(
                                 uiState = uiState,
                                 onSaveApiKey = viewModel::updateApiKey,
+                                onOpenSetProxy = viewModel::openProxyDialog,
+                                onToggleProxyEnabled = viewModel::toggleProxyEnabled,
                                 onRefreshHistory = viewModel::loadOtpHistory,
                                 onNavigateBackToHome = { viewModel.navigateTo(AppDestination.HOME) },
                                 onCopyMessage = viewModel::showSnackbar
@@ -424,6 +461,16 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
             }
         }
             }
+        }
+
+        if (uiState.showProxyDialog) {
+            SetProxyDialog(
+                uiState = uiState,
+                onDismiss = viewModel::dismissProxyDialog,
+                onSave = viewModel::saveProxySettings,
+                onClear = viewModel::clearProxySettings,
+                onTest = viewModel::testProxySettings
+            )
         }
 
         if (uiState.showTelegramJoinDialog) {

@@ -25,6 +25,7 @@ import java.util.concurrent.TimeUnit
 class RcHubRepository {
 
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .proxy(java.net.Proxy.NO_PROXY)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)

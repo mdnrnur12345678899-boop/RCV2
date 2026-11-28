@@ -23,7 +23,14 @@ data class UserPrefs(
     val checkNumberBeforeCreate: Boolean = true,
     val createdAccountsJson: String = "",
     val savedHistoryJson: String = "",
-    val hideTelegramDialog: Boolean = false
+    val hideTelegramDialog: Boolean = false,
+    val proxyEnabled: Boolean = false,
+    val proxyProtocol: String = "HTTP",
+    val proxyHost: String = "",
+    val proxyPort: Int = 0,
+    val proxyUsername: String = "",
+    val proxyPassword: String = "",
+    val proxyPoolText: String = ""
 ) {
     companion object {
         const val DEFAULT_BASE_URL = "https://sidbuyermukter-rc-iasin.4h4.zero-bot.org/api/v1"
@@ -46,6 +53,13 @@ class UserPreferencesRepository(private val context: Context) {
         val CREATED_ACCOUNTS_JSON = stringPreferencesKey("created_accounts_json")
         val SAVED_HISTORY_JSON = stringPreferencesKey("saved_history_json")
         val HIDE_TELEGRAM_DIALOG = booleanPreferencesKey("hide_telegram_dialog")
+        val PROXY_ENABLED = booleanPreferencesKey("proxy_enabled")
+        val PROXY_PROTOCOL = stringPreferencesKey("proxy_protocol")
+        val PROXY_HOST = stringPreferencesKey("proxy_host")
+        val PROXY_PORT = intPreferencesKey("proxy_port")
+        val PROXY_USERNAME = stringPreferencesKey("proxy_username")
+        val PROXY_PASSWORD = stringPreferencesKey("proxy_password")
+        val PROXY_POOL_TEXT = stringPreferencesKey("proxy_pool_text")
     }
 
     val userPrefsFlow: Flow<UserPrefs> = context.dataStore.data.map { prefs ->
@@ -59,7 +73,14 @@ class UserPreferencesRepository(private val context: Context) {
             checkNumberBeforeCreate = prefs[Keys.CHECK_NUMBER_BEFORE_CREATE] ?: true,
             createdAccountsJson = prefs[Keys.CREATED_ACCOUNTS_JSON] ?: "",
             savedHistoryJson = prefs[Keys.SAVED_HISTORY_JSON] ?: "",
-            hideTelegramDialog = prefs[Keys.HIDE_TELEGRAM_DIALOG] ?: false
+            hideTelegramDialog = prefs[Keys.HIDE_TELEGRAM_DIALOG] ?: false,
+            proxyEnabled = prefs[Keys.PROXY_ENABLED] ?: false,
+            proxyProtocol = prefs[Keys.PROXY_PROTOCOL] ?: "HTTP",
+            proxyHost = prefs[Keys.PROXY_HOST] ?: "",
+            proxyPort = prefs[Keys.PROXY_PORT] ?: 0,
+            proxyUsername = prefs[Keys.PROXY_USERNAME] ?: "",
+            proxyPassword = prefs[Keys.PROXY_PASSWORD] ?: "",
+            proxyPoolText = prefs[Keys.PROXY_POOL_TEXT] ?: ""
         )
     }
 
@@ -97,5 +118,29 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun saveHideTelegramDialog(hide: Boolean) {
         context.dataStore.edit { it[Keys.HIDE_TELEGRAM_DIALOG] = hide }
+    }
+
+    suspend fun saveProxyConfig(
+        enabled: Boolean,
+        protocol: String,
+        host: String,
+        port: Int,
+        username: String,
+        password: String,
+        poolText: String
+    ) {
+        context.dataStore.edit {
+            it[Keys.PROXY_ENABLED] = enabled
+            it[Keys.PROXY_PROTOCOL] = protocol
+            it[Keys.PROXY_HOST] = host.trim()
+            it[Keys.PROXY_PORT] = port
+            it[Keys.PROXY_USERNAME] = username.trim()
+            it[Keys.PROXY_PASSWORD] = password
+            it[Keys.PROXY_POOL_TEXT] = poolText
+        }
+    }
+
+    suspend fun saveProxyEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.PROXY_ENABLED] = enabled }
     }
 }
