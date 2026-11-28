@@ -114,7 +114,8 @@ android {
     "waiting_otp",
     "copy_success",
     "target_url_display",
-    "setup_incomplete_warning"
+    "setup_incomplete_warning",
+    "nav_profile"
   )
   val stringsDigest: String = run {
     val map = mutableMapOf<String, String>()

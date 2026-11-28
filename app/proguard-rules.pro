@@ -17,6 +17,9 @@
 -keep public class com.example.service.BackgroundWorkspaceService {
     public <init>();
 }
+-keep public class com.example.ui.components.OtpCopyTrampolineActivity {
+    public <init>();
+}
 -keep public class * extends androidx.lifecycle.ViewModel {
     public <init>(...);
 }

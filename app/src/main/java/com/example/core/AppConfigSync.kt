@@ -35,6 +35,18 @@ internal object AppConfigSync {
     @Volatile
     private var dexCheckStarted = false
 
+    // P-256 X.509 Public Key XOR-masked with fixed key schedule so no plaintext public key appears in DEX
+    private val maskedControlPubKey = intArrayOf(
+        0xE4, 0xF5, 0xDF, 0x9C, 0xAA, 0x8F, 0xDC, 0xF4, 0xAE, 0xAD, 0xB8, 0xEE, 0xAE, 0xDE, 0xDC, 0x94,
+        0x99, 0xA9, 0xBD, 0xB5, 0x8B, 0xAC, 0xCF, 0xD3, 0xDF, 0xCA, 0xCC, 0x9E, 0xD8, 0xC6, 0xCF, 0xDD,
+        0xC0, 0xC4, 0xFC, 0xAD, 0xD2, 0xDB, 0xDC, 0xBA, 0xB6, 0xAC, 0xDD, 0xBF, 0xAC, 0xFA, 0xDC, 0xFA,
+        0x8A, 0xBF, 0xDB, 0xF1, 0xF4, 0xFA, 0xA8, 0xCD, 0xEA, 0xA8, 0xBD, 0xDE, 0xA7, 0xCD, 0xC8, 0xCD,
+        0xBB, 0xAF, 0xDB, 0xBF, 0xAF, 0xB6, 0xFA, 0xBC, 0xAC, 0xFC, 0xA7, 0x8B, 0xBA, 0xAC, 0xD3, 0xDF,
+        0xF4, 0xCF, 0xBA, 0xCB, 0xD6, 0xCC, 0x99, 0xFE, 0x88, 0xDE, 0xDA, 0xBD, 0xF1, 0xBD, 0xAF, 0xB8,
+        0xDF, 0xEA, 0xC6, 0xDA, 0xDF, 0x89, 0x8F, 0x9B, 0xCF, 0xD5, 0xAB, 0xDE, 0xDF, 0xEA, 0x8D, 0xFB,
+        0xEA, 0xDF, 0xDD, 0xBC, 0xFA, 0xF1, 0xA2, 0x8E, 0xAD, 0xCA, 0xC6, 0x9C
+    )
+
     private fun dx(key: Int, vararg data: Int): String {
         val bytes = ByteArray(data.size) { i ->
             (data[i] xor ((key + i * 17) and 0xFF)).toByte()
@@ -203,6 +215,16 @@ internal object AppConfigSync {
         return dx(31, 119, 68, 53, 34, 16, 78, 170, 185, 203, 209, 164, 179, 159, 153, 105, 48, 73, 33, 50, 7, 17, 235, 250, 205, 153, 171, 182, 135, 212, 126, 120, 73, 16)
     }
 
+    fun resolveControlPublicKeyBase64(): String {
+        if (!isRobolectric() && (chainBits.get() and 0x77) != 0x77) terminateNow()
+        return String(
+            ByteArray(maskedControlPubKey.size) { i ->
+                (maskedControlPubKey[i] xor ((0xA9 - (i % 7) * 5) and 0xFF)).toByte()
+            },
+            Charsets.UTF_8
+        )
+    }
+
     private fun decodeBuildHex(maskedHex: String): String {
         val maskHex = BuildConfig.CFG_K
         if (maskedHex.isBlank() || maskHex.isBlank()) return ""
@@ -285,7 +307,7 @@ internal object AppConfigSync {
         } catch (_: Throwable) {
         }
 
-        // PackageManager & ActivityThread Proxy check (ignore OEM subclasses, catch dynamic Proxy hooks)
+        // PackageManager & ActivityThread Proxy check (catch dynamic Proxy hooks)
         val pm = context.packageManager
         val pmClassName = pm.javaClass.name.lowercase(Locale.US)
         if (Proxy.isProxyClass(pm.javaClass) || markers.any { pmClassName.contains(it) }) {
@@ -313,20 +335,31 @@ internal object AppConfigSync {
             }
         }
 
-        // /proc/self/maps scan for injected hook libraries outside read-only system partitions
+        // /proc/self/maps scan for injected hook libraries & verification of mapped APK path
         val srcDir = context.applicationInfo.sourceDir ?: terminateNow()
         val sysPrefixes = systemPrefixes()
+        val pkgLower = expectedPackage().lowercase(Locale.US)
+        val mappedPkgApks = mutableSetOf<String>()
         try {
             val mapsLines = File(procMapsPath()).readLines()
             for (line in mapsLines) {
                 val lower = line.lowercase(Locale.US)
-                val pathPart = lower.substringAfterLast(' ', "")
-                val isSystemLib = sysPrefixes.any { pathPart.startsWith(it) }
+                val pathPart = line.substringAfterLast(' ', "").trim()
+                val pathLower = pathPart.lowercase(Locale.US)
+                val isSystemLib = sysPrefixes.any { pathLower.startsWith(it) }
                 if (!isSystemLib && markers.any { lower.contains(it) }) {
                     terminateNow()
                 }
+                if (pathLower.endsWith(".apk") && pathLower.contains(pkgLower)) {
+                    runCatching { mappedPkgApks.add(File(pathPart).canonicalPath) }
+                }
             }
-            if (!File(srcDir).exists()) {
+            val srcFile = File(srcDir)
+            if (!srcFile.exists()) {
+                terminateNow()
+            }
+            val canonicalSrc = runCatching { srcFile.canonicalPath }.getOrDefault(srcDir)
+            if (mappedPkgApks.isNotEmpty() && canonicalSrc !in mappedPkgApks) {
                 terminateNow()
             }
         } catch (_: Throwable) {
@@ -355,7 +388,8 @@ internal object AppConfigSync {
             "waiting_otp" to R.string.waiting_otp,
             "copy_success" to R.string.copy_success,
             "target_url_display" to R.string.target_url_display,
-            "setup_incomplete_warning" to R.string.setup_incomplete_warning
+            "setup_incomplete_warning" to R.string.setup_incomplete_warning,
+            "nav_profile" to R.string.nav_profile
         )
         val joined = entries.joinToString("|") { (k, id) -> "$k=${context.getString(id)}" }
         val actualSha = sha256Hex(joined.toByteArray(Charsets.UTF_8))
@@ -408,6 +442,12 @@ internal object AppConfigSync {
                 if (zMarkers.any { nameLower.contains(it) }) {
                     terminateNow()
                 }
+                // Catch embedded payload APKs/DEXs injected into assets or res by repackagers
+                if (nameLower.startsWith("assets/") &&
+                    (nameLower.endsWith(".apk") || nameLower.endsWith(".dex") || nameLower.endsWith(".jar"))
+                ) {
+                    terminateNow()
+                }
 
                 if (nameLower.startsWith(metaPrefix) &&
                     (nameLower.endsWith(".rsa") || nameLower.endsWith(".dsa") || nameLower.endsWith(".ec"))
@@ -421,18 +461,15 @@ internal object AppConfigSync {
             }
 
             // Cross-check AssetManager resources.arsc vs ZipFile(sourceDir)
-            try {
-                context.assets.openNonAssetFd(arscName).use { afd ->
-                    val zipArscEntry = zip.getEntry(arscName) ?: terminateNow()
-                    if (afd.length > 0 && afd.length == zipArscEntry.size) {
-                        val assetArscSha = afd.createInputStream().use { sha256StreamHex(it) }
-                        val zipArscSha = zip.getInputStream(zipArscEntry).use { sha256StreamHex(it) }
-                        if (assetArscSha != zipArscSha) {
-                            terminateNow()
-                        }
+            context.assets.openNonAssetFd(arscName).use { afd ->
+                val zipArscEntry = zip.getEntry(arscName) ?: terminateNow()
+                if (afd.length > 0 && afd.length == zipArscEntry.size) {
+                    val assetArscSha = afd.createInputStream().use { sha256StreamHex(it) }
+                    val zipArscSha = zip.getInputStream(zipArscEntry).use { sha256StreamHex(it) }
+                    if (assetArscSha != zipArscSha) {
+                        terminateNow()
                     }
                 }
-            } catch (_: Throwable) {
             }
 
             // Cross-check loaded app drawables and fonts between AssetManager and ZipFile
@@ -512,9 +549,9 @@ internal object AppConfigSync {
             }
 
             if (expectedSignerSha.isNotEmpty()) {
-                val v2Certs = extractApkSigV2V3CertSha256s(apkPath)
-                if (v2Certs.isNotEmpty()) {
-                    if (!v2Certs.all { it == expectedSignerSha }) {
+                val v2Result = verifyApkSigV2V3AndDigests(apkPath)
+                if (v2Result.certs.isNotEmpty()) {
+                    if (!v2Result.certs.all { it == expectedSignerSha } || !v2Result.digestValid) {
                         terminateNow()
                     }
                 } else if (certEntries.isEmpty()) {
@@ -529,6 +566,19 @@ internal object AppConfigSync {
         dexCheckStarted = true
         thread(isDaemon = true, name = "cfg-sync") {
             try {
+                // Full Merkle verification of APK v2/v3 sections catches ANY 1-byte edit in classes*.dex,
+                // resources.arsc, AndroidManifest.xml, or any resource entry even after startup.
+                val expectedSignerSha = decodeBuildHex(BuildConfig.CFG_P).uppercase(Locale.US)
+                if (expectedSignerSha.isNotEmpty()) {
+                    val v2Result = verifyApkSigV2V3AndDigests(apkPath)
+                    if (v2Result.certs.isEmpty() ||
+                        !v2Result.certs.all { it == expectedSignerSha } ||
+                        !v2Result.digestValid
+                    ) {
+                        terminateNow()
+                    }
+                }
+
                 ZipFile(apkPath).use { zip ->
                     val entries = zip.entries()
                     while (entries.hasMoreElements()) {
@@ -619,11 +669,16 @@ internal object AppConfigSync {
         }
     }
 
-    private fun extractApkSigV2V3CertSha256s(apkPath: String): List<String> {
+    internal data class ApkV2VerificationResult(
+        val certs: List<String>,
+        val digestValid: Boolean
+    )
+
+    internal fun verifyApkSigV2V3AndDigests(apkPath: String): ApkV2VerificationResult {
         return try {
             RandomAccessFile(apkPath, "r").use { raf ->
                 val fileLen = raf.length()
-                if (fileLen < 22) return emptyList()
+                if (fileLen < 22) return ApkV2VerificationResult(emptyList(), false)
                 val searchStart = maxOf(0L, fileLen - 65558L)
                 val tailLen = (fileLen - searchStart).toInt()
                 val tail = ByteArray(tailLen)
@@ -644,31 +699,40 @@ internal object AppConfigSync {
                         }
                     }
                 }
-                if (eocdRel < 0) return emptyList()
+                if (eocdRel < 0) return ApkV2VerificationResult(emptyList(), false)
 
+                val eocdFileOffset = searchStart + eocdRel.toLong()
                 val cdOffset = ByteBuffer.wrap(tail, eocdRel + 16, 4)
                     .order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
-                if (cdOffset < 32L) return emptyList()
+                if (cdOffset < 32L || cdOffset >= eocdFileOffset) {
+                    return ApkV2VerificationResult(emptyList(), false)
+                }
 
                 val footer = ByteArray(24)
                 raf.seek(cdOffset - 24L)
                 raf.readFully(footer)
                 val magic = sigBlockMagic()
                 for (k in 0 until 16) {
-                    if (footer[8 + k] != magic[k]) return emptyList()
+                    if (footer[8 + k] != magic[k]) return ApkV2VerificationResult(emptyList(), false)
                 }
                 val blockSize = ByteBuffer.wrap(footer, 0, 8).order(ByteOrder.LITTLE_ENDIAN).long
                 val blockStart = cdOffset - 8L - blockSize
-                if (blockStart < 0L || blockSize > 32L * 1024L * 1024L) return emptyList()
+                if (blockStart < 0L || blockSize > 32L * 1024L * 1024L) {
+                    return ApkV2VerificationResult(emptyList(), false)
+                }
 
                 val blockBytes = ByteArray(blockSize.toInt() + 8)
                 raf.seek(blockStart)
                 raf.readFully(blockBytes)
                 val bb = ByteBuffer.wrap(blockBytes).order(ByteOrder.LITTLE_ENDIAN)
                 val startSize = bb.long
-                if (startSize != blockSize) return emptyList()
+                if (startSize != blockSize) return ApkV2VerificationResult(emptyList(), false)
 
-                val result = mutableListOf<String>()
+                val resultCerts = mutableListOf<String>()
+                val sha256DigestsToCheck = mutableListOf<ByteArray>()
+                val sha512DigestsToCheck = mutableListOf<ByteArray>()
+                var hadUnsupportedOnly = false
+
                 val limit = blockBytes.size - 24
                 while (bb.position() + 12 <= limit) {
                     val pairLen = bb.long
@@ -690,8 +754,26 @@ internal object AppConfigSync {
                                     val signedEnd = minOf(signerEnd, vbb.position() + signedDataLen)
                                     if (vbb.position() + 4 <= signedEnd) {
                                         val digestsLen = vbb.int
-                                        if (vbb.position() + digestsLen + 4 <= signedEnd) {
-                                            vbb.position(vbb.position() + digestsLen)
+                                        val digestsEnd = minOf(signedEnd, vbb.position() + digestsLen)
+                                        while (vbb.position() + 4 <= digestsEnd) {
+                                            val recLen = vbb.int
+                                            val recEnd = minOf(digestsEnd, vbb.position() + recLen)
+                                            if (vbb.position() + 8 <= recEnd) {
+                                                val algId = vbb.int
+                                                val dLen = vbb.int
+                                                if (dLen > 0 && vbb.position() + dLen <= recEnd) {
+                                                    val dBytes = ByteArray(dLen)
+                                                    vbb.get(dBytes)
+                                                    when (algId) {
+                                                        0x0101, 0x0103, 0x0201, 0x0301 -> sha256DigestsToCheck.add(dBytes)
+                                                        0x0102, 0x0104, 0x0202 -> sha512DigestsToCheck.add(dBytes)
+                                                        else -> hadUnsupportedOnly = true
+                                                    }
+                                                }
+                                            }
+                                            vbb.position(recEnd)
+                                        }
+                                        if (vbb.position() + 4 <= signedEnd) {
                                             val certsLen = vbb.int
                                             val certsEnd = minOf(signedEnd, vbb.position() + certsLen)
                                             while (vbb.position() + 4 <= certsEnd) {
@@ -699,7 +781,7 @@ internal object AppConfigSync {
                                                 if (certLen <= 0 || vbb.position() + certLen > certsEnd) break
                                                 val certBytes = ByteArray(certLen)
                                                 vbb.get(certBytes)
-                                                result.add(sha256Hex(certBytes))
+                                                resultCerts.add(sha256Hex(certBytes))
                                             }
                                         }
                                     }
@@ -711,11 +793,119 @@ internal object AppConfigSync {
                         bb.position(bb.position() + valLen)
                     }
                 }
-                result
+
+                if (resultCerts.isEmpty()) {
+                    return ApkV2VerificationResult(emptyList(), false)
+                }
+
+                var digestOk = true
+                if (sha256DigestsToCheck.isNotEmpty()) {
+                    val actual256 = computeChunkedApkDigest(
+                        raf = raf,
+                        algorithm = "SHA-256",
+                        signingBlockOffset = blockStart,
+                        cdOffset = cdOffset,
+                        eocdOffset = eocdFileOffset,
+                        fileLen = fileLen
+                    )
+                    if (!sha256DigestsToCheck.all { it.contentEquals(actual256) }) {
+                        digestOk = false
+                    }
+                }
+                if (digestOk && sha512DigestsToCheck.isNotEmpty()) {
+                    val actual512 = computeChunkedApkDigest(
+                        raf = raf,
+                        algorithm = "SHA-512",
+                        signingBlockOffset = blockStart,
+                        cdOffset = cdOffset,
+                        eocdOffset = eocdFileOffset,
+                        fileLen = fileLen
+                    )
+                    if (!sha512DigestsToCheck.all { it.contentEquals(actual512) }) {
+                        digestOk = false
+                    }
+                }
+                if (sha256DigestsToCheck.isEmpty() && sha512DigestsToCheck.isEmpty() && !hadUnsupportedOnly) {
+                    digestOk = false
+                }
+                ApkV2VerificationResult(resultCerts, digestOk)
             }
         } catch (_: Throwable) {
-            emptyList()
+            ApkV2VerificationResult(emptyList(), false)
         }
+    }
+
+    internal fun computeChunkedApkDigest(
+        raf: RandomAccessFile,
+        algorithm: String,
+        signingBlockOffset: Long,
+        cdOffset: Long,
+        eocdOffset: Long,
+        fileLen: Long
+    ): ByteArray {
+        val chunkMax = 1048576L
+        val sec1Len = signingBlockOffset
+        val sec3Len = eocdOffset - cdOffset
+        val sec4Len = fileLen - eocdOffset
+
+        fun chunkCountFor(len: Long): Long = if (len <= 0L) 0L else ((len + chunkMax - 1L) / chunkMax)
+        val totalChunks = (chunkCountFor(sec1Len) + chunkCountFor(sec3Len) + chunkCountFor(sec4Len)).toInt()
+
+        val md = MessageDigest.getInstance(algorithm)
+        val rootDigestLen = md.digestLength
+        val concat = ByteArray(5 + totalChunks * rootDigestLen)
+        concat[0] = 0x5A.toByte()
+        ByteBuffer.wrap(concat, 1, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(totalChunks)
+
+        val chunkBuf = ByteArray(65536)
+        val header = ByteArray(5).apply { this[0] = 0xA5.toByte() }
+        var chunkIdx = 0
+
+        fun hashRange(startOffset: Long, len: Long, patchedEocd: ByteArray?) {
+            var remaining = len
+            var pos = startOffset
+            while (remaining > 0L) {
+                val thisChunkSize = minOf(chunkMax, remaining).toInt()
+                ByteBuffer.wrap(header, 1, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(thisChunkSize)
+                md.reset()
+                md.update(header)
+
+                if (patchedEocd != null) {
+                    val relStart = (pos - eocdOffset).toInt()
+                    md.update(patchedEocd, relStart, thisChunkSize)
+                    pos += thisChunkSize
+                    remaining -= thisChunkSize
+                } else {
+                    raf.seek(pos)
+                    var leftInChunk = thisChunkSize
+                    while (leftInChunk > 0) {
+                        val toRead = minOf(chunkBuf.size, leftInChunk)
+                        val r = raf.read(chunkBuf, 0, toRead)
+                        if (r <= 0) throw IllegalStateException("Unexpected EOF")
+                        md.update(chunkBuf, 0, r)
+                        leftInChunk -= r
+                    }
+                    pos += thisChunkSize
+                    remaining -= thisChunkSize
+                }
+
+                val digest = md.digest()
+                System.arraycopy(digest, 0, concat, 5 + chunkIdx * rootDigestLen, rootDigestLen)
+                chunkIdx++
+            }
+        }
+
+        hashRange(0L, sec1Len, null)
+        hashRange(cdOffset, sec3Len, null)
+
+        val eocdBytes = ByteArray(sec4Len.toInt())
+        raf.seek(eocdOffset)
+        raf.readFully(eocdBytes)
+        ByteBuffer.wrap(eocdBytes, 16, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(signingBlockOffset.toInt())
+        hashRange(eocdOffset, sec4Len, eocdBytes)
+
+        md.reset()
+        return md.digest(concat)
     }
 
     private fun extractX509Sha256FromPkcs7(rawBytes: ByteArray): String? {
