@@ -503,7 +503,8 @@ fun createConfiguredWebView(
                                         txt === 'পরবর্তী' || txt === 'সামনে' || txt === 'চালিয়ে যান' || txt === 'এগিয়ে যান' ||
                                         txt === 'সাইন আপ' || txt === 'সাইন-আপ' || txt === 'নিবন্ধন' ||
                                         txt.indexOf('next') === 0 || txt.indexOf('continue') === 0 ||
-                                        txt.indexOf('sign up') === 0 || txt.indexOf('সাইন আপ') === 0
+                                        txt.indexOf('sign up') !== -1 || txt.indexOf('সাইন আপ') !== -1 ||
+                                        txt.indexOf('নিবন্ধন') !== -1
                                     ) {
                                         return el.closest('button, [role="button"], a, input') || el;
                                     }
@@ -527,8 +528,8 @@ fun createConfiguredWebView(
                                 return (
                                     txt === 'sign up' || txt === 'signup' || txt === 'register' ||
                                     txt === 'সাইন আপ' || txt === 'সাইন-আপ' || txt === 'নিবন্ধন' ||
-                                    txt.indexOf('sign up') === 0 || txt.indexOf('সাইন আপ') === 0 ||
-                                    txt.indexOf('agree and sign up') !== -1 || txt.indexOf('submit and sign up') !== -1
+                                    txt.indexOf('sign up') !== -1 || txt.indexOf('signup') !== -1 ||
+                                    txt.indexOf('সাইন আপ') !== -1 || txt.indexOf('নিবন্ধন') !== -1
                                 );
                             }
 
@@ -545,6 +546,7 @@ fun createConfiguredWebView(
                                     var txt = (el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || '').trim().toLowerCase();
                                     if (!txt) continue;
                                     if (
+                                        txt === 'cancel' || txt === 'back' || txt === 'বাতিল' ||
                                         txt.indexOf('create') !== -1 || txt.indexOf('log in') !== -1 ||
                                         txt.indexOf('লগইন') !== -1 || txt.indexOf('email') !== -1 ||
                                         txt.indexOf('ইমেইল') !== -1 || txt.indexOf('already have') !== -1
@@ -552,7 +554,8 @@ fun createConfiguredWebView(
                                     if (
                                         txt === 'sign up' || txt === 'signup' || txt === 'register' ||
                                         txt === 'সাইন আপ' || txt === 'সাইন-আপ' || txt === 'নিবন্ধন' ||
-                                        txt.indexOf('sign up') === 0 || txt.indexOf('সাইন আপ') === 0
+                                        txt.indexOf('sign up') !== -1 || txt.indexOf('signup') !== -1 ||
+                                        txt.indexOf('সাইন আপ') !== -1 || txt.indexOf('নিবন্ধন') !== -1
                                     ) {
                                         return el.closest('button, [role="button"], a, input') || el;
                                     }
@@ -917,15 +920,7 @@ fun createConfiguredWebView(
                                     }
                                 }
 
-                                // 6. Final Sign Up confirmation screen after Password step (if Facebook shows Terms/Sign Up screen)
-                                var finalSignUpReady = false;
-                                if (!hasPhoneOnScreen && !hasPassOnScreen && window._rchubPassSubmittedFor && !window._rchubSignUpClicked) {
-                                    if (findSignUpButton()) {
-                                        finalSignUpReady = true;
-                                    }
-                                }
-
-                                // 7. OTP Confirmation Step (when OTP is received from RCHUB and code input is visible)
+                                // 6. OTP Confirmation Step (checked BEFORE final Sign Up so code screen never triggers Sign Up)
                                 var hasOtpOnScreen = false;
                                 var otpReadyToAdvance = false;
                                 if (!hasPhoneOnScreen && !hasPassOnScreen) {
@@ -940,6 +935,14 @@ fun createConfiguredWebView(
                                                 otpReadyToAdvance = true;
                                             }
                                         }
+                                    }
+                                }
+
+                                // 7. Final Sign Up confirmation screen after Password step (works even if page reloaded)
+                                var finalSignUpReady = false;
+                                if (!hasPhoneOnScreen && !hasPassOnScreen && !hasOtpOnScreen && !fnameInput && !hasBirthdayOnScreen && !genderSelected && !window._rchubSignUpClicked) {
+                                    if (findSignUpButton()) {
+                                        finalSignUpReady = true;
                                     }
                                 }
 
@@ -1007,7 +1010,7 @@ fun createConfiguredWebView(
                                                     if (window._rchubWaitingProxyForSignUp && window._rchubConfirmSignUpClick) {
                                                         window._rchubConfirmSignUpClick();
                                                     }
-                                                }, 3500);
+                                                }, 9000);
                                             } else {
                                                 window._rchubConfirmSignUpClick();
                                             }
@@ -1378,7 +1381,7 @@ fun createConfiguredWebView(
                                             if (window.RchubBridge) window.RchubBridge.checkCookies();
                                             return;
                                         }
-                                        if (tickCount % 2 === 0 && window.RchubBridge) {
+                                        if ((window._rchubSignUpClicked || tickCount % 2 === 0) && window.RchubBridge) {
                                             window.RchubBridge.checkCookies();
                                         }
 
@@ -1779,26 +1782,47 @@ fun createConfiguredWebView(
             view.evaluateJavascript(js, null)
         }
 
+        var lastReportedProgress = -1
+        var lastReportedUrl: String? = null
+        var lastReportedLoading: Boolean? = null
+        var lastInjectedProgressUrl: String? = null
+        var lastCookieCheckAtMs = 0L
+
         webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                if (!isIdentifyStage()) {
+                val now = System.currentTimeMillis()
+                val curUrl = view?.url
+                if (!isIdentifyStage() && (newProgress >= 50 || now - lastCookieCheckAtMs >= 500L)) {
+                    lastCookieCheckAtMs = now
                     val (fullCookie, cUser) = extractFacebookCookies(tabCookieManager)
                     if (!cUser.isNullOrBlank()) {
                         onAccountCreated(tabId, cUser, fullCookie)
                     }
                 }
-                if (newProgress >= 65) {
-                    injectRunner(view, view?.url)
+                if (newProgress >= 75 && curUrl != null && curUrl != lastInjectedProgressUrl) {
+                    lastInjectedProgressUrl = curUrl
+                    injectRunner(view, curUrl)
                 }
-                onUpdateState(
-                    tabId,
-                    view?.url,
-                    view?.title,
-                    newProgress,
-                    newProgress < 100,
-                    view?.canGoBack(),
-                    view?.canGoForward()
-                )
+                val isLoadingNow = newProgress < 100
+                if (
+                    curUrl != lastReportedUrl ||
+                    isLoadingNow != lastReportedLoading ||
+                    newProgress >= 95 ||
+                    (newProgress - lastReportedProgress) >= 25
+                ) {
+                    lastReportedUrl = curUrl
+                    lastReportedLoading = isLoadingNow
+                    lastReportedProgress = newProgress
+                    onUpdateState(
+                        tabId,
+                        curUrl,
+                        view?.title,
+                        newProgress,
+                        isLoadingNow,
+                        view?.canGoBack(),
+                        view?.canGoForward()
+                    )
+                }
             }
 
             override fun onReceivedTitle(view: WebView?, title: String?) {
@@ -1825,6 +1849,10 @@ fun createConfiguredWebView(
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                lastInjectedProgressUrl = null
+                lastReportedProgress = 10
+                lastReportedUrl = url
+                lastReportedLoading = true
                 if (!isIdentifyStage()) {
                     val (fullCookie, cUser) = extractFacebookCookies(tabCookieManager)
                     if (!cUser.isNullOrBlank()) {

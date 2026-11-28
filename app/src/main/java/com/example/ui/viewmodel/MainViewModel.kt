@@ -58,6 +58,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val pollingJobs = mutableMapOf<Int, Job>()
     private val timerJobs = mutableMapOf<Int, Job>()
+    private val autoCopiedOtps = mutableSetOf<String>()
+    private var autoRefreshJob: Job? = null
     private var nextTabId = 1
 
     init {
@@ -70,6 +72,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (maxRestoredTabId >= nextTabId) {
                 nextTabId = maxRestoredTabId + 1
             }
+            val parsedProto = com.example.network.ProxyProtocol.fromString(initial.proxyProtocol)
+            val restoredRaw = when {
+                initial.proxyRawInput.isNotBlank() -> initial.proxyRawInput
+                initial.proxyPoolText.isNotBlank() -> initial.proxyPoolText
+                initial.proxyHost.isNotBlank() && initial.proxyPort in 1..65535 -> {
+                    com.example.network.ProxyEndpoint(
+                        type = parsedProto,
+                        host = initial.proxyHost,
+                        port = initial.proxyPort,
+                        username = initial.proxyUsername,
+                        password = initial.proxyPassword
+                    ).toSingleLineInput()
+                }
+                else -> ""
+            }
             _uiState.update {
                 it.copy(
                     apiKey = initial.apiKey,
@@ -80,21 +97,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     autoRequestNumber = initial.autoRequestNumber,
                     checkNumberBeforeCreate = initial.checkNumberBeforeCreate,
                     proxyEnabled = initial.proxyEnabled,
-                    proxyProtocol = com.example.network.ProxyProtocol.fromString(initial.proxyProtocol),
+                    proxyProtocol = parsedProto,
                     proxyHost = initial.proxyHost,
                     proxyPort = initial.proxyPort,
                     proxyUsername = initial.proxyUsername,
                     proxyPassword = initial.proxyPassword,
                     proxyPoolText = initial.proxyPoolText,
+                    proxyRawInput = restoredRaw,
+                    autoCopyOtp = initial.autoCopyOtp,
+                    autoRefreshEnabled = initial.autoRefreshEnabled,
                     createdAccounts = restoredCreated,
                     savedHistory = restoredHistory,
                     showTelegramJoinDialog = !initial.hideTelegramDialog
                 )
             }
             checkApiHealth()
+            if (initial.proxyEnabled) {
+                val ep = _uiState.value.configuredProxyPool.firstOrNull() ?: _uiState.value.configuredProxyEndpoint
+                if (ep != null && ep.isValid) {
+                    com.example.network.InAppProxyManager.preWarm(ep)
+                }
+            }
             if (initial.apiKey.isNotBlank()) {
                 refreshBalance()
                 loadLiveRanges()
+                loadOtpHistory(silent = true)
                 restoredCreated.forEach { rec ->
                     if (rec.otp.isBlank() && rec.isWaitingOtp && rec.number.isNotBlank()) {
                         val queryNum = rec.number.removePrefix("+")
@@ -102,15 +129,77 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
+            startAutoRefreshLoop()
+        }
+    }
+
+    private fun copyToClipboard(label: String, text: String) {
+        if (text.isBlank()) return
+        runCatching {
+            val ctx = getApplication<Application>()
+            val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            cm?.setPrimaryClip(android.content.ClipData.newPlainText(label, text))
+        }
+    }
+
+    private fun startAutoRefreshLoop() {
+        autoRefreshJob?.cancel()
+        autoRefreshJob = viewModelScope.launch {
+            var tick = 0
+            while (isActive) {
+                delay(10_000L)
+                val state = _uiState.value
+                if (!state.autoRefreshEnabled || state.apiKey.isBlank()) continue
+                tick++
+                when (state.currentDestination) {
+                    AppDestination.HOME -> {
+                        if (tick % 2 == 1) refreshBalance(silent = true)
+                        if (tick % 3 == 0) loadLiveRanges(silent = true)
+                    }
+                    AppDestination.RANGES -> {
+                        loadRangesForCurrentSubTab(silent = true)
+                    }
+                    AppDestination.OTP_API -> {
+                        loadOtpHistory(silent = true)
+                    }
+                    AppDestination.PROFILE -> {
+                        if (tick % 2 == 1) refreshBalance(silent = true)
+                    }
+                    AppDestination.HISTORY, AppDestination.WEB -> {
+                        if (tick % 3 == 0) refreshBalance(silent = true)
+                    }
+                }
+                val hasPendingOtp = state.createdAccounts.any { it.otp.isBlank() && it.number.isNotBlank() } ||
+                    state.savedHistory.any { it.otp.isBlank() && it.number.isNotBlank() }
+                if (hasPendingOtp && state.currentDestination != AppDestination.OTP_API && tick % 2 == 0) {
+                    loadOtpHistory(silent = true)
+                }
+            }
+        }
+    }
+
+    fun onAppResumed() {
+        val state = _uiState.value
+        if (state.apiKey.isBlank() || !state.autoRefreshEnabled) return
+        refreshBalance(silent = true)
+        when (state.currentDestination) {
+            AppDestination.RANGES -> loadRangesForCurrentSubTab(silent = true)
+            AppDestination.OTP_API -> loadOtpHistory(silent = true)
+            else -> loadOtpHistory(silent = true)
         }
     }
 
     fun navigateTo(destination: AppDestination) {
         _uiState.update { it.copy(currentDestination = destination) }
-        if (destination == AppDestination.RANGES && _uiState.value.liveRanges.isEmpty() && _uiState.value.apiKey.isNotBlank()) {
-            loadRangesForCurrentSubTab()
-        } else if (destination == AppDestination.OTP_API && _uiState.value.otpHistory.isEmpty() && _uiState.value.apiKey.isNotBlank()) {
-            loadOtpHistory()
+        val state = _uiState.value
+        if (state.apiKey.isNotBlank()) {
+            when (destination) {
+                AppDestination.HOME -> refreshBalance(silent = true)
+                AppDestination.RANGES -> loadRangesForCurrentSubTab(silent = state.liveRanges.isNotEmpty())
+                AppDestination.OTP_API -> loadOtpHistory(silent = state.otpHistory.isNotEmpty())
+                AppDestination.PROFILE -> refreshBalance(silent = true)
+                AppDestination.HISTORY, AppDestination.WEB -> Unit
+            }
         }
     }
 
@@ -427,11 +516,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onWebAccountCreated(tabId: Int, cUser: String, fullCookie: String) {
         val currentState = _uiState.value
         val tab = currentState.webTabs.firstOrNull { it.tabId == tabId } ?: return
+        // Turn OFF proxy for this tab immediately whenever c_user is present
+        deactivateProxyForTab(tabId)
         if (tab.accountOutcome == WebAccountOutcome.SUCCESS && tab.createdRecord?.cUser == cUser) return
         if (currentState.createdAccounts.any { it.cUser == cUser }) return
-
-        // Turn OFF proxy for this tab as soon as c_user arrives
-        deactivateProxyForTab(tabId)
 
         val number = tab.allocatedNumber?.let { it.fullNumber.ifBlank { "+${it.noPlusNumber}" } }.orEmpty()
         val existingOtp = tab.receivedOtp?.otp?.trim().orEmpty()
@@ -1060,6 +1148,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                         if (cleanOtp.isNotBlank()) {
+                            val didAutoCopy = if (_uiState.value.autoCopyOtp) {
+                                copyToClipboard("OTP", cleanOtp)
+                                autoCopiedOtps.add("${displayNum.filter { it.isDigit() }}_$cleanOtp")
+                                true
+                            } else {
+                                false
+                            }
+                            if (didAutoCopy) {
+                                _uiState.update {
+                                    it.copy(snackbarMessage = "OTP Auto-Copied: $cleanOtp ($displayNum)")
+                                }
+                            }
                             OtpNotificationHelper.showOtpNotification(
                                 context = getApplication(),
                                 number = displayNum,
@@ -1067,8 +1167,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             )
                             _webCommands.tryEmit(WebViewCommand.FillOtp(tabId, cleanOtp))
                         }
-                        refreshBalance()
-                        loadOtpHistory()
+                        refreshBalance(silent = true)
+                        loadOtpHistory(silent = true)
                         return@launch
                     }
                     is RcHubResult.Waiting -> {
@@ -1197,9 +1297,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshBalance() {
+    fun refreshBalance(silent: Boolean = false) {
         val state = _uiState.value
-        _uiState.update { it.copy(isLoadingBalance = true, balanceError = null) }
+        if (state.apiKey.isBlank()) return
+        if (!silent) {
+            _uiState.update { it.copy(isLoadingBalance = true, balanceError = null) }
+        }
         viewModelScope.launch {
             when (val res = apiRepo.fetchBalance(state.baseUrl, state.apiKey)) {
                 is RcHubResult.Success -> {
@@ -1214,10 +1317,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 is RcHubResult.Error -> {
                     _uiState.update {
-                        it.copy(isLoadingBalance = false, balanceError = res.message)
+                        it.copy(
+                            isLoadingBalance = false,
+                            balanceError = if (silent && it.balance != null) it.balanceError else res.message
+                        )
                     }
                 }
-                else -> _uiState.update { it.copy(isLoadingBalance = false) }
+                else -> if (!silent) _uiState.update { it.copy(isLoadingBalance = false) }
             }
         }
     }
@@ -1227,18 +1333,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         loadRangesForCurrentSubTab()
     }
 
-    fun loadRangesForCurrentSubTab() {
+    fun loadRangesForCurrentSubTab(silent: Boolean = false) {
         when (_uiState.value.selectedRangesTab) {
-            RangesSubTab.LIVE_FB -> loadLiveRanges()
-            RangesSubTab.ALL_RANGES -> loadAllRanges()
-            RangesSubTab.SERVICES -> loadLiveServices()
-            RangesSubTab.LIVE_FEED -> loadLiveFeed()
+            RangesSubTab.LIVE_FB -> loadLiveRanges(silent)
+            RangesSubTab.ALL_RANGES -> loadAllRanges(silent)
+            RangesSubTab.SERVICES -> loadLiveServices(silent)
+            RangesSubTab.LIVE_FEED -> loadLiveFeed(silent)
         }
     }
 
-    fun loadLiveRanges() {
+    fun loadLiveRanges(silent: Boolean = false) {
         val state = _uiState.value
-        _uiState.update { it.copy(isLoadingRanges = true, rangesError = null) }
+        if (state.apiKey.isBlank()) return
+        if (!silent) {
+            _uiState.update { it.copy(isLoadingRanges = true, rangesError = null) }
+        }
         viewModelScope.launch {
             when (val res = apiRepo.fetchLiveRanges(state.baseUrl, state.apiKey)) {
                 is RcHubResult.Success -> {
@@ -1260,17 +1369,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 is RcHubResult.Error -> {
                     _uiState.update {
-                        it.copy(isLoadingRanges = false, rangesError = res.message)
+                        it.copy(
+                            isLoadingRanges = false,
+                            rangesError = if (silent && it.liveRanges.isNotEmpty()) it.rangesError else res.message
+                        )
                     }
                 }
-                else -> _uiState.update { it.copy(isLoadingRanges = false) }
+                else -> if (!silent) _uiState.update { it.copy(isLoadingRanges = false) }
             }
         }
     }
 
-    fun loadAllRanges() {
+    fun loadAllRanges(silent: Boolean = false) {
         val state = _uiState.value
-        _uiState.update { it.copy(isLoadingRanges = true, rangesError = null) }
+        if (state.apiKey.isBlank()) return
+        if (!silent) {
+            _uiState.update { it.copy(isLoadingRanges = true, rangesError = null) }
+        }
         viewModelScope.launch {
             when (val res = apiRepo.fetchRangeList(state.baseUrl, state.apiKey)) {
                 is RcHubResult.Success -> {
@@ -1280,17 +1395,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 is RcHubResult.Error -> {
                     _uiState.update {
-                        it.copy(isLoadingRanges = false, rangesError = res.message)
+                        it.copy(
+                            isLoadingRanges = false,
+                            rangesError = if (silent && it.allRanges.isNotEmpty()) it.rangesError else res.message
+                        )
                     }
                 }
-                else -> _uiState.update { it.copy(isLoadingRanges = false) }
+                else -> if (!silent) _uiState.update { it.copy(isLoadingRanges = false) }
             }
         }
     }
 
-    fun loadLiveServices() {
+    fun loadLiveServices(silent: Boolean = false) {
         val state = _uiState.value
-        _uiState.update { it.copy(isLoadingRanges = true, rangesError = null) }
+        if (state.apiKey.isBlank()) return
+        if (!silent) {
+            _uiState.update { it.copy(isLoadingRanges = true, rangesError = null) }
+        }
         viewModelScope.launch {
             when (val res = apiRepo.fetchLiveServices(state.baseUrl, state.apiKey)) {
                 is RcHubResult.Success -> {
@@ -1300,17 +1421,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 is RcHubResult.Error -> {
                     _uiState.update {
-                        it.copy(isLoadingRanges = false, rangesError = res.message)
+                        it.copy(
+                            isLoadingRanges = false,
+                            rangesError = if (silent && it.liveServices.isNotEmpty()) it.rangesError else res.message
+                        )
                     }
                 }
-                else -> _uiState.update { it.copy(isLoadingRanges = false) }
+                else -> if (!silent) _uiState.update { it.copy(isLoadingRanges = false) }
             }
         }
     }
 
-    fun loadLiveFeed() {
+    fun loadLiveFeed(silent: Boolean = false) {
         val state = _uiState.value
-        _uiState.update { it.copy(isLoadingRanges = true, rangesError = null) }
+        if (state.apiKey.isBlank()) return
+        if (!silent) {
+            _uiState.update { it.copy(isLoadingRanges = true, rangesError = null) }
+        }
         viewModelScope.launch {
             when (val res = apiRepo.fetchLiveFeed(state.baseUrl, state.apiKey)) {
                 is RcHubResult.Success -> {
@@ -1320,58 +1447,112 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 is RcHubResult.Error -> {
                     _uiState.update {
-                        it.copy(isLoadingRanges = false, rangesError = res.message)
+                        it.copy(
+                            isLoadingRanges = false,
+                            rangesError = if (silent && it.liveFeed.isNotEmpty()) it.rangesError else res.message
+                        )
                     }
                 }
-                else -> _uiState.update { it.copy(isLoadingRanges = false) }
+                else -> if (!silent) _uiState.update { it.copy(isLoadingRanges = false) }
             }
         }
     }
 
-    fun loadOtpHistory() {
+    fun loadOtpHistory(silent: Boolean = false) {
         val state = _uiState.value
-        _uiState.update { it.copy(isLoadingHistory = true, historyError = null) }
+        if (state.apiKey.isBlank()) return
+        if (!silent) {
+            _uiState.update { it.copy(isLoadingHistory = true, historyError = null) }
+        }
         viewModelScope.launch {
             when (val res = apiRepo.fetchOtpHistory(state.baseUrl, state.apiKey)) {
                 is RcHubResult.Success -> {
-                    _uiState.update {
-                        it.copy(isLoadingHistory = false, otpHistory = res.data, historyError = null)
+                    val otpByDigits = res.data
+                        .filter { it.otp.isNotBlank() && it.number.isNotBlank() }
+                        .associate { item -> item.number.filter { ch -> ch.isDigit() } to item.otp.trim() }
+
+                    var newlyMatchedOtp: Pair<String, String>? = null
+                    var updatedCreatedToSave: List<CreatedAccountRecord>? = null
+                    var updatedHistoryToSave: List<CreatedAccountRecord>? = null
+
+                    _uiState.update { current ->
+                        val updatedCreated = current.createdAccounts.map { rec ->
+                            val digits = rec.number.filter { it.isDigit() }
+                            val hitOtp = otpByDigits[digits]
+                            if (rec.otp.isBlank() && !hitOtp.isNullOrBlank()) {
+                                if (newlyMatchedOtp == null) newlyMatchedOtp = hitOtp to rec.number
+                                rec.copy(otp = hitOtp, isWaitingOtp = false)
+                            } else {
+                                rec
+                            }
+                        }
+                        if (updatedCreated != current.createdAccounts) {
+                            updatedCreatedToSave = updatedCreated
+                        }
+                        val updatedSaved = current.savedHistory.map { rec ->
+                            val digits = rec.number.filter { it.isDigit() }
+                            val hitOtp = otpByDigits[digits]
+                            if (rec.otp.isBlank() && !hitOtp.isNullOrBlank()) {
+                                if (newlyMatchedOtp == null) newlyMatchedOtp = hitOtp to rec.number
+                                rec.copy(otp = hitOtp, isWaitingOtp = false)
+                            } else {
+                                rec
+                            }
+                        }
+                        if (updatedSaved != current.savedHistory) {
+                            updatedHistoryToSave = updatedSaved
+                        }
+                        current.copy(
+                            isLoadingHistory = false,
+                            otpHistory = res.data,
+                            historyError = null,
+                            createdAccounts = updatedCreated,
+                            savedHistory = updatedSaved
+                        )
+                    }
+
+                    updatedCreatedToSave?.let { list ->
+                        prefsRepo.saveCreatedAccountsJson(encodeCreatedAccounts(list))
+                    }
+                    updatedHistoryToSave?.let { list ->
+                        prefsRepo.saveSavedHistoryJson(encodeCreatedAccounts(list))
+                    }
+                    newlyMatchedOtp?.let { (otp, num) ->
+                        val dedupeKey = "${num.filter { it.isDigit() }}_$otp"
+                        if (_uiState.value.autoCopyOtp && autoCopiedOtps.add(dedupeKey)) {
+                            copyToClipboard("OTP", otp)
+                            _uiState.update { it.copy(snackbarMessage = "OTP Auto-Copied: $otp ($num)") }
+                        }
                     }
                 }
                 is RcHubResult.Error -> {
                     _uiState.update {
-                        it.copy(isLoadingHistory = false, historyError = res.message)
+                        it.copy(
+                            isLoadingHistory = false,
+                            historyError = if (silent && it.otpHistory.isNotEmpty()) it.historyError else res.message
+                        )
                     }
                 }
-                else -> _uiState.update { it.copy(isLoadingHistory = false) }
+                else -> if (!silent) _uiState.update { it.copy(isLoadingHistory = false) }
             }
         }
     }
 
-    fun openProxyDialog() {
-        _uiState.update {
-            it.copy(
-                showProxyDialog = true,
-                proxyTestResult = null,
-                proxyTestSuccess = null
-            )
-        }
-    }
-
-    fun dismissProxyDialog() {
-        _uiState.update { it.copy(showProxyDialog = false) }
-    }
-
     fun toggleProxyEnabled(enabled: Boolean) {
         if (enabled && !_uiState.value.hasValidProxyConfigured) {
-            openProxyDialog()
-            showSnackbar("Set proxy host & port first")
+            navigateTo(AppDestination.PROFILE)
+            showSnackbar("Set proxy in Profile first")
             return
         }
         _uiState.update { it.copy(proxyEnabled = enabled) }
         viewModelScope.launch {
             prefsRepo.saveProxyEnabled(enabled)
-            if (!enabled) {
+            if (enabled) {
+                val ep = _uiState.value.configuredProxyPool.firstOrNull() ?: _uiState.value.configuredProxyEndpoint
+                if (ep != null && ep.isValid) {
+                    com.example.network.InAppProxyManager.preWarm(ep)
+                }
+            } else {
                 com.example.network.InAppProxyManager.deactivateAll()
                 _uiState.update { state ->
                     state.copy(
@@ -1384,31 +1565,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveProxySettings(
+    fun saveSingleLineProxy(
         enabled: Boolean,
         protocol: com.example.network.ProxyProtocol,
-        host: String,
-        port: Int,
-        username: String,
-        password: String,
-        poolText: String
+        rawInput: String
     ) {
-        val cleanHost = host.trim()
-        val parsedPool = com.example.network.ProxyParser.parsePool(poolText, protocol)
-        val hasSingle = cleanHost.isNotBlank() && port in 1..65535
-        val finalEnabled = enabled && (hasSingle || parsedPool.isNotEmpty())
+        val cleanedRaw = rawInput.trim()
+        val parsedPool = com.example.network.ProxyParser.parsePool(cleanedRaw, protocol)
+        val first = parsedPool.firstOrNull()
+        if (cleanedRaw.isNotBlank() && first == null) {
+            _uiState.update {
+                it.copy(
+                    proxyTestResult = "Format invalid. Use ip:port:user:pass or socks5://...",
+                    proxyTestSuccess = false
+                )
+            }
+            return
+        }
+
+        val finalProtocol = first?.type ?: protocol
+        val finalHost = first?.host.orEmpty()
+        val finalPort = first?.port ?: 0
+        val finalUser = first?.username.orEmpty()
+        val finalPass = first?.password.orEmpty()
+        val finalPoolText = if (parsedPool.size > 1) cleanedRaw else ""
+        val finalEnabled = enabled && parsedPool.isNotEmpty()
 
         _uiState.update {
             it.copy(
                 proxyEnabled = finalEnabled,
-                proxyProtocol = protocol,
-                proxyHost = cleanHost,
-                proxyPort = if (port in 1..65535) port else 0,
-                proxyUsername = username.trim(),
-                proxyPassword = password,
-                proxyPoolText = poolText,
-                showProxyDialog = false,
-                snackbarMessage = if (hasSingle || parsedPool.isNotEmpty()) {
+                proxyProtocol = finalProtocol,
+                proxyHost = finalHost,
+                proxyPort = finalPort,
+                proxyUsername = finalUser,
+                proxyPassword = finalPass,
+                proxyPoolText = finalPoolText,
+                proxyRawInput = cleanedRaw,
+                proxyTestResult = null,
+                proxyTestSuccess = null,
+                snackbarMessage = if (parsedPool.isNotEmpty()) {
                     if (finalEnabled) "Proxy saved & Auto ON" else "Proxy saved (Auto OFF)"
                 } else {
                     "Proxy cleared"
@@ -1418,14 +1613,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefsRepo.saveProxyConfig(
                 enabled = finalEnabled,
-                protocol = protocol.name,
-                host = cleanHost,
-                port = if (port in 1..65535) port else 0,
-                username = username.trim(),
-                password = password,
-                poolText = poolText
+                protocol = finalProtocol.name,
+                host = finalHost,
+                port = finalPort,
+                username = finalUser,
+                password = finalPass,
+                poolText = finalPoolText,
+                rawInput = cleanedRaw
             )
-            if (!finalEnabled) {
+            if (finalEnabled && first != null) {
+                com.example.network.InAppProxyManager.preWarm(first)
+            } else if (!finalEnabled) {
                 com.example.network.InAppProxyManager.deactivateAll()
                 _uiState.update { state ->
                     state.copy(
@@ -1439,39 +1637,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearProxySettings() {
-        saveProxySettings(
+        saveSingleLineProxy(
             enabled = false,
             protocol = com.example.network.ProxyProtocol.HTTP,
-            host = "",
-            port = 0,
-            username = "",
-            password = "",
-            poolText = ""
+            rawInput = ""
         )
     }
 
-    fun testProxySettings(
+    fun testSingleLineProxy(
         protocol: com.example.network.ProxyProtocol,
-        host: String,
-        port: Int,
-        username: String,
-        password: String,
-        poolText: String
+        rawInput: String
     ) {
-        val pool = com.example.network.ProxyParser.parsePool(poolText, protocol)
-        val single = com.example.network.ProxyEndpoint(
-            type = protocol,
-            host = host.trim(),
-            port = port,
-            username = username.trim(),
-            password = password
-        ).takeIf { it.isValid }
-        val target = pool.firstOrNull() ?: single
+        val parsed = com.example.network.ProxyParser.parsePool(rawInput.trim(), protocol)
+        val target = parsed.firstOrNull()
         if (target == null) {
             _uiState.update {
                 it.copy(
                     isTestingProxy = false,
-                    proxyTestResult = "Enter a valid proxy Host and Port first",
+                    proxyTestResult = "Paste a valid proxy line (e.g. ip:port:user:pass)",
                     proxyTestSuccess = false
                 )
             }
@@ -1496,6 +1679,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun toggleAutoCopyOtp(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                autoCopyOtp = enabled,
+                snackbarMessage = if (enabled) "Auto-Copy OTP: ON" else "Auto-Copy OTP: OFF"
+            )
+        }
+        viewModelScope.launch {
+            prefsRepo.saveAutoCopyOtp(enabled)
+        }
+    }
+
+    fun toggleAutoRefresh(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                autoRefreshEnabled = enabled,
+                snackbarMessage = if (enabled) "Auto-Refresh: ON" else "Auto-Refresh: OFF"
+            )
+        }
+        viewModelScope.launch {
+            prefsRepo.saveAutoRefreshEnabled(enabled)
+        }
+    }
+
+    fun clearAllBrowserCaches() {
+        clearAllBrowserProfilesData()
+        showSnackbar("All 5 browser profiles cleared")
+    }
+
     fun onBeforeTabSignUpClick(tabId: Int) {
         val state = _uiState.value
         val tab = state.webTabs.firstOrNull { it.tabId == tabId }
@@ -1513,7 +1725,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _webCommands.tryEmit(WebViewCommand.ProceedSignUpClick(tabId))
             return
         }
-        if (tab.isProxyActive && com.example.network.InAppProxyManager.isTabProxyActive(tabId)) {
+        if (tab.isProxyActive && com.example.network.InAppProxyManager.isTabProxyActiveAndApplied(tabId)) {
             _webCommands.tryEmit(WebViewCommand.ProceedSignUpClick(tabId))
             return
         }
@@ -1521,19 +1733,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updateTab(tabId) {
             it.copy(
                 isProxyConnecting = true,
-                activeProxyLabel = endpoint.shortLabel()
+                activeProxyLabel = endpoint.shortLabel(),
+                statusMessage = "Connecting proxy (${endpoint.shortLabel()})..."
             )
         }
         viewModelScope.launch {
-            val ok = com.example.network.InAppProxyManager.activateForTab(tabId, endpoint)
-            updateTab(tabId) {
-                it.copy(
-                    isProxyConnecting = false,
-                    isProxyActive = ok,
-                    activeProxyLabel = if (ok) endpoint.shortLabel() else null
-                )
+            val res = com.example.network.InAppProxyManager.activateAndVerifyForTab(tabId, endpoint)
+            if (res.success) {
+                updateTab(tabId) {
+                    it.copy(
+                        isProxyConnecting = false,
+                        isProxyActive = true,
+                        activeProxyLabel = endpoint.shortLabel(),
+                        statusMessage = "Proxy connected — clicking Sign Up..."
+                    )
+                }
+                _webCommands.tryEmit(WebViewCommand.ProceedSignUpClick(tabId))
+            } else {
+                updateTab(tabId) {
+                    it.copy(
+                        isProxyConnecting = false,
+                        isProxyActive = false,
+                        activeProxyLabel = null
+                    )
+                }
+                onWebAccountFailed(tabId, "Proxy error: ${res.errorMessage ?: "Connection failed"}")
             }
-            _webCommands.tryEmit(WebViewCommand.ProceedSignUpClick(tabId))
         }
     }
 
@@ -1552,8 +1777,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pool = state.configuredProxyPool
         )
         if (endpoint == null || !endpoint.isValid) {
-            openProxyDialog()
-            showSnackbar("Set proxy first")
+            navigateTo(AppDestination.PROFILE)
+            showSnackbar("Set proxy in Profile first")
             return
         }
         updateTab(tabId) {
@@ -1587,6 +1812,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        autoRefreshJob?.cancel()
         pollingJobs.values.forEach { it.cancel() }
         timerJobs.values.forEach { it.cancel() }
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {

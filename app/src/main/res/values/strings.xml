@@ -17,4 +17,5 @@
     <string name="copy_success">Copied to clipboard</string>
     <string name="target_url_display">limited.facebook.com/reg/</string>
     <string name="setup_incomplete_warning">আগে setup ঠিক করে করুন</string>
+    <string name="nav_profile">Profile</string>
 </resources>

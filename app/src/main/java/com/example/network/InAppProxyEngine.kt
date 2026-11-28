@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedInputStream
 import java.io.EOFException
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
@@ -19,6 +20,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.Locale
+import javax.net.ssl.SSLException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -58,30 +60,38 @@ data class ProxyEndpoint(
         return "${type.label} ${host.trim()}:$port"
     }
 
-    fun toFormattedLine(): String {
+    fun toSingleLineInput(): String {
         if (!isValid) return ""
-        val prefix = when (type) {
-            ProxyProtocol.HTTP -> "http://"
-            ProxyProtocol.HTTPS -> "https://"
-            ProxyProtocol.SOCKS5 -> "socks5://"
-        }
-        return if (username.isNotBlank()) {
-            "$prefix$username:$password@${host.trim()}:$port"
-        } else {
-            "$prefix${host.trim()}:$port"
+        val cleanHost = host.trim()
+        return when (type) {
+            ProxyProtocol.SOCKS5 -> {
+                if (username.isNotBlank()) "socks5://$username:$password@$cleanHost:$port"
+                else "socks5://$cleanHost:$port"
+            }
+            ProxyProtocol.HTTPS -> {
+                if (username.isNotBlank()) "https://$username:$password@$cleanHost:$port"
+                else "https://$cleanHost:$port"
+            }
+            ProxyProtocol.HTTP -> {
+                if (username.isNotBlank()) "$cleanHost:$port:$username:$password"
+                else "$cleanHost:$port"
+            }
         }
     }
+
+    fun toFormattedLine(): String = toSingleLineInput()
 }
 
 object ProxyParser {
 
     /**
-     * Parses common proxy strings:
+     * Parses single-line proxy strings:
      * - socks5://user:pass@host:port
      * - http://user:pass@host:port
-     * - https://host:port
+     * - https://user:pass@host:port
      * - user:pass@host:port
      * - host:port:user:pass
+     * - host:port|user|pass
      * - host:port
      */
     fun parseLine(raw: String, defaultProtocol: ProxyProtocol = ProxyProtocol.HTTP): ProxyEndpoint? {
@@ -91,6 +101,10 @@ object ProxyParser {
         var protocol = defaultProtocol
         val lower = text.lowercase(Locale.US)
         when {
+            lower.startsWith("socks5h://") -> {
+                protocol = ProxyProtocol.SOCKS5
+                text = text.substring(10)
+            }
             lower.startsWith("socks5://") -> {
                 protocol = ProxyProtocol.SOCKS5
                 text = text.substring(9)
@@ -110,6 +124,25 @@ object ProxyParser {
         }
         text = text.substringBefore('/').trim()
         if (text.isBlank()) return null
+
+        // Support pipe-separated format (host:port|user|pass or host|port|user|pass)
+        if ('|' in text && '@' !in text) {
+            val pipeParts = text.split('|').map { it.trim() }.filter { it.isNotEmpty() }
+            if (pipeParts.size == 3 && ':' in pipeParts[0]) {
+                val hp = pipeParts[0].split(':')
+                val h = hp[0].trim()
+                val p = hp.getOrNull(1)?.trim()?.toIntOrNull()
+                if (h.isNotBlank() && p != null && p in 1..65535) {
+                    return ProxyEndpoint(protocol, h, p, pipeParts[1], pipeParts[2])
+                }
+            } else if (pipeParts.size >= 4) {
+                val h = pipeParts[0]
+                val p = pipeParts[1].toIntOrNull()
+                if (h.isNotBlank() && p != null && p in 1..65535) {
+                    return ProxyEndpoint(protocol, h, p, pipeParts[2], pipeParts.drop(3).joinToString("|"))
+                }
+            }
+        }
 
         var username = ""
         var password = ""
@@ -138,7 +171,7 @@ object ProxyParser {
                 val port = parts.firstOrNull()?.toIntOrNull() ?: return null
                 if (parts.size >= 3 && username.isBlank()) {
                     username = parts[1].trim()
-                    password = parts[2].trim()
+                    password = parts.drop(2).joinToString(":").trim()
                 }
                 return if (host.isNotBlank() && port in 1..65535) {
                     ProxyEndpoint(protocol, host, port, username, password)
@@ -170,12 +203,17 @@ object ProxyParser {
     }
 
     fun parsePool(rawPool: String, defaultProtocol: ProxyProtocol = ProxyProtocol.HTTP): List<ProxyEndpoint> {
-        return rawPool.lineSequence()
+        return rawPool.split('\n', ',', ';')
             .mapNotNull { parseLine(it, defaultProtocol) }
             .filter { it.isValid }
             .toList()
     }
 }
+
+data class ProxyActivationResult(
+    val success: Boolean,
+    val errorMessage: String? = null
+)
 
 /**
  * Embedded app-local proxy relay + WebView ProxyController coordinator.
@@ -186,7 +224,12 @@ object InAppProxyManager {
     private val lock = Any()
     private val proxyMutationMutex = Mutex()
     private val activeTabs = ConcurrentHashMap<Int, ProxyEndpoint>()
-    private val relayExecutor: ExecutorService = Executors.newCachedThreadPool()
+    private val resolvedHostCache = ConcurrentHashMap<String, Pair<InetAddress, Long>>()
+    private val httpsPlainFallbackHosts = ConcurrentHashMap<String, Boolean>()
+    private val verifiedEndpointCache = ConcurrentHashMap<String, Long>()
+    private val relayExecutor: ExecutorService = Executors.newCachedThreadPool { runnable ->
+        Thread(runnable, "rc-proxy-relay").apply { isDaemon = true }
+    }
 
     @Volatile
     private var serverSocket: ServerSocket? = null
@@ -207,6 +250,9 @@ object InAppProxyManager {
 
     fun isTabProxyActive(tabId: Int): Boolean = activeTabs.containsKey(tabId)
 
+    fun isTabProxyActiveAndApplied(tabId: Int): Boolean =
+        activeTabs.containsKey(tabId) && overrideApplied && serverRunning.get()
+
     fun pickEndpointForSlot(
         browserSlot: Int,
         primary: ProxyEndpoint,
@@ -219,17 +265,82 @@ object InAppProxyManager {
         return primary.takeIf { it.isValid }
     }
 
-    suspend fun activateForTab(tabId: Int, endpoint: ProxyEndpoint): Boolean = proxyMutationMutex.withLock {
-        if (!endpoint.isValid) return@withLock false
-        val port = ensureLocalServerRunning() ?: return@withLock false
-        activeTabs[tabId] = endpoint
-        currentUpstream = endpoint
+    private fun endpointCacheKey(endpoint: ProxyEndpoint): String =
+        "${endpoint.type.name}:${endpoint.host.trim()}:${endpoint.port}:${endpoint.username}:${endpoint.password.hashCode()}"
 
-        if (overrideApplied) {
-            return@withLock true
+    suspend fun verifyUpstreamReady(
+        endpoint: ProxyEndpoint,
+        forceProbe: Boolean = false
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!endpoint.isValid) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid proxy configuration"))
         }
-        return@withLock applyWebViewProxyOverride(port)
+        val key = endpointCacheKey(endpoint)
+        val now = System.currentTimeMillis()
+        val cachedAt = verifiedEndpointCache[key]
+        if (!forceProbe && cachedAt != null && now - cachedAt < 30_000L) {
+            return@withContext Result.success(Unit)
+        }
+        var probeSock: Socket? = null
+        return@withContext try {
+            probeSock = connectThroughUpstream(endpoint, "limited.facebook.com", 443, timeoutMs = 5_500)
+            verifiedEndpointCache[key] = System.currentTimeMillis()
+            Result.success(Unit)
+        } catch (firstErr: Exception) {
+            runCatching { probeSock?.close() }
+            probeSock = null
+            // Single quick retry on transient handshake/network glitch
+            try {
+                probeSock = connectThroughUpstream(endpoint, "limited.facebook.com", 443, timeoutMs = 5_500)
+                verifiedEndpointCache[key] = System.currentTimeMillis()
+                Result.success(Unit)
+            } catch (secondErr: Exception) {
+                verifiedEndpointCache.remove(key)
+                Result.failure(secondErr)
+            }
+        } finally {
+            runCatching { probeSock?.close() }
+        }
     }
+
+    suspend fun preWarm(endpoint: ProxyEndpoint) = withContext(Dispatchers.IO) {
+        if (!endpoint.isValid) return@withContext
+        ensureLocalServerRunning()
+        runCatching { resolveAddressCached(endpoint.host.trim()) }
+        verifyUpstreamReady(endpoint, forceProbe = false)
+    }
+
+    suspend fun activateForTab(tabId: Int, endpoint: ProxyEndpoint): Boolean =
+        activateAndVerifyForTab(tabId, endpoint).success
+
+    suspend fun activateAndVerifyForTab(tabId: Int, endpoint: ProxyEndpoint): ProxyActivationResult =
+        proxyMutationMutex.withLock {
+            if (!endpoint.isValid) {
+                return@withLock ProxyActivationResult(false, "Proxy configuration is invalid")
+            }
+            val port = ensureLocalServerRunning()
+                ?: return@withLock ProxyActivationResult(false, "Failed to start local proxy relay")
+
+            val verifyRes = verifyUpstreamReady(endpoint, forceProbe = false)
+            if (verifyRes.isFailure) {
+                val msg = verifyRes.exceptionOrNull()?.localizedMessage ?: "Proxy unreachable"
+                return@withLock ProxyActivationResult(false, msg)
+            }
+
+            activeTabs[tabId] = endpoint
+            currentUpstream = endpoint
+
+            if (overrideApplied && serverRunning.get()) {
+                return@withLock ProxyActivationResult(true)
+            }
+            val applied = applyWebViewProxyOverride(port)
+            if (!applied) {
+                activeTabs.remove(tabId)
+                currentUpstream = activeTabs.values.firstOrNull()
+                return@withLock ProxyActivationResult(false, "WebView proxy override unsupported or failed")
+            }
+            return@withLock ProxyActivationResult(true)
+        }
 
     suspend fun deactivateForTab(tabId: Int) = proxyMutationMutex.withLock {
         activeTabs.remove(tabId)
@@ -343,18 +454,48 @@ object InAppProxyManager {
 
     suspend fun testProxyConnection(endpoint: ProxyEndpoint): Result<String> = withContext(Dispatchers.IO) {
         if (!endpoint.isValid) {
-            return@withContext Result.failure(IllegalArgumentException("Enter valid Host and Port"))
+            return@withContext Result.failure(IllegalArgumentException("Enter valid proxy (e.g. ip:port:user:pass)"))
         }
         var upstream: Socket? = null
         try {
             val start = System.currentTimeMillis()
-            upstream = connectThroughUpstream(endpoint, "limited.facebook.com", 443, timeoutMs = 10_000)
+            val cleanHost = endpoint.host.trim()
+            val cacheKey = "$cleanHost:${endpoint.port}"
+            upstream = connectThroughUpstream(endpoint, "limited.facebook.com", 443, timeoutMs = 8_000)
             val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
-            Result.success("Connected via ${endpoint.type.label} (${elapsed}ms)")
+            val transportLabel = if (endpoint.type == ProxyProtocol.HTTPS && httpsPlainFallbackHosts[cacheKey] == true) {
+                "HTTP Tunnel"
+            } else {
+                endpoint.type.label
+            }
+            Result.success("Connected via $transportLabel (${elapsed}ms)")
         } catch (e: Exception) {
             Result.failure(Exception(e.localizedMessage ?: "Proxy connection failed"))
         } finally {
             runCatching { upstream?.close() }
+        }
+    }
+
+    private fun resolveAddressCached(host: String): InetAddress {
+        val now = System.currentTimeMillis()
+        val cached = resolvedHostCache[host]
+        if (cached != null && now - cached.second < 60_000L) {
+            return cached.first
+        }
+        val addr = InetAddress.getByName(host)
+        resolvedHostCache[host] = addr to now
+        return addr
+    }
+
+    private fun openConfiguredUpstreamSocket(host: String, port: Int, timeoutMs: Int): Socket {
+        val addr = resolveAddressCached(host)
+        return Socket().apply {
+            receiveBufferSize = 65_536
+            sendBufferSize = 65_536
+            tcpNoDelay = true
+            keepAlive = true
+            connect(InetSocketAddress(addr, port), timeoutMs)
+            soTimeout = 60_000
         }
     }
 
@@ -374,7 +515,9 @@ object InAppProxyManager {
         try {
             client.soTimeout = 30_000
             client.tcpNoDelay = true
-            val clientIn = BufferedInputStream(client.getInputStream())
+            client.receiveBufferSize = 65_536
+            client.sendBufferSize = 65_536
+            val clientIn = BufferedInputStream(client.getInputStream(), 32 * 1024)
             val clientOut = client.getOutputStream()
 
             val headerBlock = readHttpHeaderBlock(clientIn) ?: return
@@ -391,13 +534,9 @@ object InAppProxyManager {
                 val (targetHost, targetPort) = parseHostPort(targetRaw, 443)
                 if (targetHost.isBlank()) return
                 upstream = if (endpoint != null && endpoint.isValid) {
-                    connectThroughUpstream(endpoint, targetHost, targetPort, timeoutMs = 15_000)
+                    connectThroughUpstream(endpoint, targetHost, targetPort, timeoutMs = 8_000)
                 } else {
-                    Socket().apply {
-                        connect(InetSocketAddress(targetHost, targetPort), 15_000)
-                        soTimeout = 60_000
-                        tcpNoDelay = true
-                    }
+                    openConfiguredUpstreamSocket(targetHost, targetPort, 8_000)
                 }
                 clientOut.write("HTTP/1.1 200 Connection Established\r\nProxy-Agent: RC-InApp-Proxy\r\n\r\n".toByteArray(Charsets.US_ASCII))
                 clientOut.flush()
@@ -414,13 +553,13 @@ object InAppProxyManager {
                 }
                 val (targetHost, targetPort) = parseHostPort(uriHostPort, 80)
                 if (targetHost.isBlank()) return
-                upstream = if (endpoint != null && endpoint.isValid && endpoint.type == ProxyProtocol.HTTP) {
-                    // Forward full HTTP proxy request to HTTP upstream
-                    Socket().apply {
-                        connect(InetSocketAddress(endpoint.host.trim(), endpoint.port), 15_000)
-                        soTimeout = 60_000
-                        tcpNoDelay = true
-                    }.also { up ->
+                val cleanEpHost = endpoint?.host?.trim().orEmpty()
+                val usePlainHttpProxy = endpoint != null && endpoint.isValid && (
+                    endpoint.type == ProxyProtocol.HTTP ||
+                        (endpoint.type == ProxyProtocol.HTTPS && httpsPlainFallbackHosts["$cleanEpHost:${endpoint.port}"] == true)
+                    )
+                upstream = if (usePlainHttpProxy && endpoint != null) {
+                    openConfiguredUpstreamSocket(cleanEpHost, endpoint.port, 8_000).also { up ->
                         val upOut = up.getOutputStream()
                         val modifiedHeaders = buildString {
                             append(lines[0]).append("\r\n")
@@ -445,7 +584,7 @@ object InAppProxyManager {
                         upOut.flush()
                     }
                 } else if (endpoint != null && endpoint.isValid) {
-                    connectThroughUpstream(endpoint, targetHost, targetPort, timeoutMs = 15_000).also { up ->
+                    connectThroughUpstream(endpoint, targetHost, targetPort, timeoutMs = 8_000).also { up ->
                         val path = if (targetRaw.startsWith("http://", ignoreCase = true)) {
                             "/" + targetRaw.substring(7).substringAfter('/', "")
                         } else {
@@ -465,10 +604,7 @@ object InAppProxyManager {
                         up.getOutputStream().flush()
                     }
                 } else {
-                    Socket().apply {
-                        connect(InetSocketAddress(targetHost, targetPort), 15_000)
-                        soTimeout = 60_000
-                    }.also { up ->
+                    openConfiguredUpstreamSocket(targetHost, targetPort, 8_000).also { up ->
                         val rebuilt = "$headerBlock\r\n\r\n"
                         up.getOutputStream().write(rebuilt.toByteArray(Charsets.US_ASCII))
                         up.getOutputStream().flush()
@@ -491,38 +627,72 @@ object InAppProxyManager {
         timeoutMs: Int
     ): Socket {
         val cleanHost = endpoint.host.trim()
+        val cacheKey = "$cleanHost:${endpoint.port}"
         return when (endpoint.type) {
             ProxyProtocol.HTTP -> {
-                val sock = Socket()
-                sock.connect(InetSocketAddress(cleanHost, endpoint.port), timeoutMs)
-                sock.soTimeout = 60_000
-                sock.tcpNoDelay = true
-                performHttpConnectHandshake(sock, targetHost, targetPort, endpoint.username, endpoint.password)
-                sock
+                val sock = openConfiguredUpstreamSocket(cleanHost, endpoint.port, timeoutMs)
+                try {
+                    performHttpConnectHandshake(sock, targetHost, targetPort, endpoint.username, endpoint.password)
+                    sock
+                } catch (e: Exception) {
+                    runCatching { sock.close() }
+                    throw e
+                }
             }
             ProxyProtocol.HTTPS -> {
-                val baseSock = Socket()
-                baseSock.connect(InetSocketAddress(cleanHost, endpoint.port), timeoutMs)
-                baseSock.soTimeout = 60_000
-                baseSock.tcpNoDelay = true
-                val sslSock = (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(
-                    baseSock,
-                    cleanHost,
-                    endpoint.port,
-                    true
-                ) as SSLSocket
-                sslSock.soTimeout = 60_000
-                sslSock.startHandshake()
-                performHttpConnectHandshake(sslSock, targetHost, targetPort, endpoint.username, endpoint.password)
-                sslSock
+                // Most commercial HTTP/HTTPS proxies accept plain HTTP CONNECT on the proxy port to tunnel HTTPS.
+                // Try TLS proxy-socket first unless already known to speak plain HTTP CONNECT; fall back automatically on TLS header mismatch.
+                if (httpsPlainFallbackHosts[cacheKey] == true) {
+                    val plainSock = openConfiguredUpstreamSocket(cleanHost, endpoint.port, timeoutMs)
+                    try {
+                        performHttpConnectHandshake(plainSock, targetHost, targetPort, endpoint.username, endpoint.password)
+                        return plainSock
+                    } catch (e: Exception) {
+                        runCatching { plainSock.close() }
+                        throw e
+                    }
+                }
+                val baseSock = openConfiguredUpstreamSocket(cleanHost, endpoint.port, timeoutMs)
+                var sslSock: SSLSocket? = null
+                try {
+                    sslSock = (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(
+                        baseSock,
+                        cleanHost,
+                        endpoint.port,
+                        true
+                    ) as SSLSocket
+                    sslSock.soTimeout = minOf(timeoutMs, 5_000)
+                    sslSock.startHandshake()
+                    sslSock.soTimeout = 60_000
+                    performHttpConnectHandshake(sslSock, targetHost, targetPort, endpoint.username, endpoint.password)
+                    sslSock
+                } catch (tlsErr: IOException) {
+                    runCatching { sslSock?.close() }
+                    runCatching { baseSock.close() }
+                    val plainSock = openConfiguredUpstreamSocket(cleanHost, endpoint.port, timeoutMs)
+                    try {
+                        performHttpConnectHandshake(plainSock, targetHost, targetPort, endpoint.username, endpoint.password)
+                        httpsPlainFallbackHosts[cacheKey] = true
+                        plainSock
+                    } catch (plainErr: Exception) {
+                        runCatching { plainSock.close() }
+                        throw tlsErr
+                    }
+                } catch (e: Exception) {
+                    runCatching { sslSock?.close() }
+                    runCatching { baseSock.close() }
+                    throw e
+                }
             }
             ProxyProtocol.SOCKS5 -> {
-                val sock = Socket()
-                sock.connect(InetSocketAddress(cleanHost, endpoint.port), timeoutMs)
-                sock.soTimeout = 60_000
-                sock.tcpNoDelay = true
-                performSocks5Handshake(sock, targetHost, targetPort, endpoint.username, endpoint.password)
-                sock
+                val sock = openConfiguredUpstreamSocket(cleanHost, endpoint.port, timeoutMs)
+                try {
+                    performSocks5Handshake(sock, targetHost, targetPort, endpoint.username, endpoint.password)
+                    sock
+                } catch (e: Exception) {
+                    runCatching { sock.close() }
+                    throw e
+                }
             }
         }
     }
@@ -665,7 +835,7 @@ object InAppProxyManager {
     }
 
     private fun copyStream(input: InputStream, output: OutputStream) {
-        val buf = ByteArray(16 * 1024)
+        val buf = ByteArray(64 * 1024)
         while (true) {
             val read = input.read(buf)
             if (read <= 0) break

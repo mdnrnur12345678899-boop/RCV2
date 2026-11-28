@@ -15,7 +15,8 @@ enum class AppDestination {
     HISTORY,
     WEB,
     RANGES,
-    OTP_API
+    OTP_API,
+    PROFILE
 }
 
 enum class RangesSubTab {
@@ -88,7 +89,7 @@ data class MainUiState(
     val inputPassword: String = "",
     val autoRequestNumber: Boolean = true,
     val checkNumberBeforeCreate: Boolean = true,
-    // In-App Proxy Config
+    // In-App Proxy Config (Single-line unified setup in Profile)
     val proxyEnabled: Boolean = false,
     val proxyProtocol: com.example.network.ProxyProtocol = com.example.network.ProxyProtocol.HTTP,
     val proxyHost: String = "",
@@ -96,10 +97,13 @@ data class MainUiState(
     val proxyUsername: String = "",
     val proxyPassword: String = "",
     val proxyPoolText: String = "",
-    val showProxyDialog: Boolean = false,
+    val proxyRawInput: String = "",
     val isTestingProxy: Boolean = false,
     val proxyTestResult: String? = null,
     val proxyTestSuccess: Boolean? = null,
+    // Automation Preferences
+    val autoCopyOtp: Boolean = true,
+    val autoRefreshEnabled: Boolean = true,
     // API Health & Balance
     val apiHealth: ApiHealthInfo? = null,
     val isCheckingHealth: Boolean = false,
@@ -150,7 +154,18 @@ data class MainUiState(
         ).takeIf { it.isValid }
 
     val configuredProxyPool: List<com.example.network.ProxyEndpoint>
-        get() = com.example.network.ProxyParser.parsePool(proxyPoolText, proxyProtocol)
+        get() = com.example.network.ProxyParser.parsePool(
+            proxyPoolText.ifBlank { proxyRawInput },
+            proxyProtocol
+        )
+
+    val effectiveProxyRawInput: String
+        get() = when {
+            proxyRawInput.isNotBlank() -> proxyRawInput
+            proxyPoolText.isNotBlank() -> proxyPoolText
+            configuredProxyEndpoint != null -> configuredProxyEndpoint!!.toSingleLineInput()
+            else -> ""
+        }
 
     val hasValidProxyConfigured: Boolean
         get() = configuredProxyEndpoint != null || configuredProxyPool.isNotEmpty()

@@ -110,5 +110,32 @@ class ExampleUnitTest {
     )
     assertTrue(pooled.hasValidProxyConfigured)
     assertEquals("Pool (2)", pooled.proxySummaryLabel)
+    assertEquals("1.1.1.1:80\n2.2.2.2:80", pooled.effectiveProxyRawInput)
+
+    val synthesizedRaw = com.example.ui.state.MainUiState(
+      proxyProtocol = com.example.network.ProxyProtocol.HTTPS,
+      proxyHost = "jb.trustsource.live",
+      proxyPort = 10000,
+      proxyUsername = "user1",
+      proxyPassword = "secret"
+    )
+    assertEquals("https://user1:secret@jb.trustsource.live:10000", synthesizedRaw.effectiveProxyRawInput)
+  }
+
+  @Test
+  fun proxyParser_parsesPipeAndSocks5hFormats() {
+    val pipeParsed = com.example.network.ProxyParser.parseLine("jb.trustsource.live:10000|u1|p1")
+    assertNotNull(pipeParsed)
+    assertEquals("jb.trustsource.live", pipeParsed!!.host)
+    assertEquals(10000, pipeParsed.port)
+    assertEquals("u1", pipeParsed.username)
+    assertEquals("p1", pipeParsed.password)
+
+    val socks5hParsed = com.example.network.ProxyParser.parseLine("socks5h://u2:p2@9.8.7.6:1080")
+    assertNotNull(socks5hParsed)
+    assertEquals(com.example.network.ProxyProtocol.SOCKS5, socks5hParsed!!.type)
+    assertEquals("9.8.7.6", socks5hParsed.host)
+    assertEquals(1080, socks5hParsed.port)
+    assertEquals("socks5://u2:p2@9.8.7.6:1080", socks5hParsed.toSingleLineInput())
   }
 }

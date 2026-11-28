@@ -34,10 +34,12 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.SignalCellularAlt
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.SignalCellularAlt
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -81,13 +83,13 @@ import com.example.core.AppConfigSync
 import com.example.service.BackgroundWorkspaceService
 import com.example.ui.components.HiddenLiveCheckHost
 import com.example.ui.components.HiddenWebViewHost
-import com.example.ui.components.SetProxyDialog
 import com.example.ui.components.WebHostTabEntry
 import com.example.ui.components.handleWebViewCommand
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LiveRangesScreen
 import com.example.ui.screens.OtpHistorySettingsScreen
+import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.WebWorkspaceScreen
 import com.example.ui.state.AppDestination
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -170,7 +172,8 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
         Triple(AppDestination.HOME, stringResource(R.string.nav_home), Pair(Icons.Filled.Home, Icons.Outlined.Home)),
         Triple(AppDestination.HISTORY, stringResource(R.string.nav_history), Pair(Icons.Filled.History, Icons.Outlined.History)),
         Triple(AppDestination.RANGES, stringResource(R.string.nav_ranges), Pair(Icons.Filled.SignalCellularAlt, Icons.Outlined.SignalCellularAlt)),
-        Triple(AppDestination.OTP_API, stringResource(R.string.nav_otp_api), Pair(Icons.Filled.Key, Icons.Outlined.Key))
+        Triple(AppDestination.OTP_API, stringResource(R.string.nav_otp_api), Pair(Icons.Filled.Key, Icons.Outlined.Key)),
+        Triple(AppDestination.PROFILE, stringResource(R.string.nav_profile), Pair(Icons.Filled.Person, Icons.Outlined.Person))
     )
 
     val latestUiState by androidx.compose.runtime.rememberUpdatedState(uiState)
@@ -182,6 +185,9 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onAppResumed()
+            }
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_RESUME) {
                 val hasActive = latestUiState.webTabs.any {
                     it.accountOutcome == com.example.ui.state.WebAccountOutcome.IN_PROGRESS || it.isPollingOtp
@@ -198,16 +204,21 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(uiState.webTabs, uiState.isLiveChecking, uiState.createdAccounts) {
-        val hasActiveWork = uiState.webTabs.any {
-            it.accountOutcome == com.example.ui.state.WebAccountOutcome.IN_PROGRESS || it.isPollingOtp
-        } || uiState.isLiveChecking || uiState.createdAccounts.any { it.isWaitingOtp }
+    val activeTabCount = remember(uiState.webTabs) {
+        uiState.webTabs.count { it.accountOutcome == com.example.ui.state.WebAccountOutcome.IN_PROGRESS }
+    }
+    val pollingTabCount = remember(uiState.webTabs) {
+        uiState.webTabs.count { it.isPollingOtp }
+    }
+    val waitingOtpCount = remember(uiState.createdAccounts) {
+        uiState.createdAccounts.count { it.isWaitingOtp }
+    }
 
+    LaunchedEffect(activeTabCount, pollingTabCount, waitingOtpCount, uiState.isLiveChecking) {
+        val hasActiveWork = activeTabCount > 0 || pollingTabCount > 0 || waitingOtpCount > 0 || uiState.isLiveChecking
         if (hasActiveWork) {
-            val count = uiState.webTabs.count { it.accountOutcome == com.example.ui.state.WebAccountOutcome.IN_PROGRESS }
-            val waitingOtpCount = uiState.createdAccounts.count { it.isWaitingOtp }
             val status = when {
-                count > 0 -> "Creating accounts: $count tab(s) active..."
+                activeTabCount > 0 -> "Creating accounts: $activeTabCount tab(s) active..."
                 waitingOtpCount > 0 -> "Waiting for OTP ($waitingOtpCount account)..."
                 uiState.isLiveChecking -> "Checking Live UID in background..."
                 else -> "Running automation in background (minimized)..."
@@ -218,29 +229,26 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
         }
     }
 
-    // Keep background WebViews ticking smoothly without blocking the UI thread
-    val hasRunningTabs = remember(uiState.webTabs) {
-        uiState.webTabs.any { it.accountOutcome == com.example.ui.state.WebAccountOutcome.IN_PROGRESS }
-    }
+    // Keep background WebViews ticking smoothly without thrashing wv.onResume() or main-thread IPC
+    val hasRunningTabs = activeTabCount > 0
     LaunchedEffect(hasRunningTabs) {
         if (!hasRunningTabs) return@LaunchedEffect
         var cycle = 0
+        var resumedProcessTimers = false
         while (true) {
-            kotlinx.coroutines.delay(2000L)
+            kotlinx.coroutines.delay(2500L)
             cycle++
-            if (cycle % 9 == 1) {
+            if (cycle % 8 == 1) {
                 withContext(Dispatchers.IO) {
                     AppConfigSync.verifyActiveChain(context)
                 }
             } else {
                 AppConfigSync.verifyActiveChain()
             }
-            var resumedProcessTimers = false
             latestUiState.webTabs
                 .filter { it.accountOutcome == com.example.ui.state.WebAccountOutcome.IN_PROGRESS }
                 .forEach { tab ->
                     webViewPool[tab.tabId]?.let { wv ->
-                        wv.onResume()
                         if (!resumedProcessTimers) {
                             wv.resumeTimers()
                             resumedProcessTimers = true
@@ -251,8 +259,12 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
         }
     }
 
-    LaunchedEffect(uiState.webTabs) {
-        val activeIds = uiState.webTabs.map { it.tabId }.toSet()
+    val structuralTabKey = remember(uiState.webTabs) {
+        uiState.webTabs.map { it.tabId to it.browserSlot }
+    }
+
+    LaunchedEffect(structuralTabKey) {
+        val activeIds = structuralTabKey.map { it.first }.toSet()
         val staleIds = webViewPool.keys.filter { it !in activeIds }
         staleIds.forEach { staleId ->
             webViewPool.remove(staleId)?.apply {
@@ -263,9 +275,6 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
         }
     }
 
-    val structuralTabKey = remember(uiState.webTabs) {
-        uiState.webTabs.map { it.tabId to it.browserSlot }
-    }
     val hostEntries = remember(structuralTabKey) {
         uiState.webTabs.map { WebHostTabEntry(it.tabId, it.browserSlot, it.url) }
     }
@@ -377,8 +386,6 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
                                 onSaveAccount = viewModel::saveAccountToHistory,
                                 onLiveCheckAccount = viewModel::openLiveCheckForSingle,
                                 onCloseTab = viewModel::closeWebTab,
-                                onOpenSetProxy = viewModel::openProxyDialog,
-                                onToggleProxyEnabled = viewModel::toggleProxyEnabled,
                                 onToggleTabProxy = viewModel::toggleProxyForSingleTab,
                                 onCopyMessage = viewModel::showSnackbar
                             )
@@ -449,9 +456,23 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
                             OtpHistorySettingsScreen(
                                 uiState = uiState,
                                 onSaveApiKey = viewModel::updateApiKey,
-                                onOpenSetProxy = viewModel::openProxyDialog,
-                                onToggleProxyEnabled = viewModel::toggleProxyEnabled,
                                 onRefreshHistory = viewModel::loadOtpHistory,
+                                onNavigateBackToHome = { viewModel.navigateTo(AppDestination.HOME) },
+                                onCopyMessage = viewModel::showSnackbar
+                            )
+                        }
+
+                        AppDestination.PROFILE -> {
+                            ProfileScreen(
+                                uiState = uiState,
+                                onRefreshBalance = viewModel::refreshBalance,
+                                onOpenApiSettings = { viewModel.navigateTo(AppDestination.OTP_API) },
+                                onSaveProxy = viewModel::saveSingleLineProxy,
+                                onTestProxy = viewModel::testSingleLineProxy,
+                                onClearProxy = viewModel::clearProxySettings,
+                                onToggleAutoCopyOtp = viewModel::toggleAutoCopyOtp,
+                                onToggleAutoRefresh = viewModel::toggleAutoRefresh,
+                                onClearAllCaches = viewModel::clearAllBrowserCaches,
                                 onNavigateBackToHome = { viewModel.navigateTo(AppDestination.HOME) },
                                 onCopyMessage = viewModel::showSnackbar
                             )
@@ -461,16 +482,6 @@ fun RCHubApp(viewModel: MainViewModel = viewModel()) {
             }
         }
             }
-        }
-
-        if (uiState.showProxyDialog) {
-            SetProxyDialog(
-                uiState = uiState,
-                onDismiss = viewModel::dismissProxyDialog,
-                onSave = viewModel::saveProxySettings,
-                onClear = viewModel::clearProxySettings,
-                onTest = viewModel::testProxySettings
-            )
         }
 
         if (uiState.showTelegramJoinDialog) {

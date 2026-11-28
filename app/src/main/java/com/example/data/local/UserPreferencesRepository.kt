@@ -30,7 +30,10 @@ data class UserPrefs(
     val proxyPort: Int = 0,
     val proxyUsername: String = "",
     val proxyPassword: String = "",
-    val proxyPoolText: String = ""
+    val proxyPoolText: String = "",
+    val proxyRawInput: String = "",
+    val autoCopyOtp: Boolean = true,
+    val autoRefreshEnabled: Boolean = true
 ) {
     companion object {
         const val DEFAULT_BASE_URL = "https://sidbuyermukter-rc-iasin.4h4.zero-bot.org/api/v1"
@@ -60,6 +63,9 @@ class UserPreferencesRepository(private val context: Context) {
         val PROXY_USERNAME = stringPreferencesKey("proxy_username")
         val PROXY_PASSWORD = stringPreferencesKey("proxy_password")
         val PROXY_POOL_TEXT = stringPreferencesKey("proxy_pool_text")
+        val PROXY_RAW_INPUT = stringPreferencesKey("proxy_raw_input")
+        val AUTO_COPY_OTP = booleanPreferencesKey("auto_copy_otp")
+        val AUTO_REFRESH_ENABLED = booleanPreferencesKey("auto_refresh_enabled")
     }
 
     val userPrefsFlow: Flow<UserPrefs> = context.dataStore.data.map { prefs ->
@@ -80,7 +86,10 @@ class UserPreferencesRepository(private val context: Context) {
             proxyPort = prefs[Keys.PROXY_PORT] ?: 0,
             proxyUsername = prefs[Keys.PROXY_USERNAME] ?: "",
             proxyPassword = prefs[Keys.PROXY_PASSWORD] ?: "",
-            proxyPoolText = prefs[Keys.PROXY_POOL_TEXT] ?: ""
+            proxyPoolText = prefs[Keys.PROXY_POOL_TEXT] ?: "",
+            proxyRawInput = prefs[Keys.PROXY_RAW_INPUT] ?: "",
+            autoCopyOtp = prefs[Keys.AUTO_COPY_OTP] ?: true,
+            autoRefreshEnabled = prefs[Keys.AUTO_REFRESH_ENABLED] ?: true
         )
     }
 
@@ -127,7 +136,8 @@ class UserPreferencesRepository(private val context: Context) {
         port: Int,
         username: String,
         password: String,
-        poolText: String
+        poolText: String,
+        rawInput: String = ""
     ) {
         context.dataStore.edit {
             it[Keys.PROXY_ENABLED] = enabled
@@ -137,10 +147,19 @@ class UserPreferencesRepository(private val context: Context) {
             it[Keys.PROXY_USERNAME] = username.trim()
             it[Keys.PROXY_PASSWORD] = password
             it[Keys.PROXY_POOL_TEXT] = poolText
+            it[Keys.PROXY_RAW_INPUT] = rawInput
         }
     }
 
     suspend fun saveProxyEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.PROXY_ENABLED] = enabled }
+    }
+
+    suspend fun saveAutoCopyOtp(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_COPY_OTP] = enabled }
+    }
+
+    suspend fun saveAutoRefreshEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_REFRESH_ENABLED] = enabled }
     }
 }
